@@ -1,3 +1,4 @@
+import cp from 'child_process';
 import { mockgit } from './helpers.js';
 import PercyEnv from '@percy/env';
 
@@ -53,6 +54,25 @@ describe('Defaults', () => {
 
     expect(git).toHaveBeenCalledWith('rev-parse', '--abbrev-ref', 'HEAD');
     expect(git).toHaveBeenCalledWith('show', 'HEAD', '--quiet', jasmine.stringMatching(/--format=.*/));
+  });
+
+  it('passes the commit revision to git as a single argument without a shell', () => {
+    let git = mockgit();
+    let rev = 'abc def;echo $(whoami)';
+    env = new PercyEnv({ PERCY_COMMIT: rev });
+
+    expect(env.git).toHaveProperty('sha', null);
+    expect(git).toHaveBeenCalledWith('show', rev, '--quiet', jasmine.stringMatching(/^--format=/));
+    expect(cp.execFileSync).toHaveBeenCalledWith('git', jasmine.any(Array), jasmine.any(Object));
+    expect(cp.execSync).not.toHaveBeenCalledWith(jasmine.stringMatching(/^git\b/), jasmine.anything());
+  });
+
+  it('does not pass option-like commit revisions to git', () => {
+    let git = mockgit();
+    env = new PercyEnv({ PERCY_COMMIT: '--output=commit.txt' });
+
+    expect(env.git).toHaveProperty('sha', null);
+    expect(git.calls.allArgs().map(args => args[0])).not.toContain('show');
   });
 
   it('uses raw branch data when git commit data is missing', () => {

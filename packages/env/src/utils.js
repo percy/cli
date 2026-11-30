@@ -12,12 +12,14 @@ const GIT_COMMIT_FORMAT = [
   'COMMIT_MESSAGE:%B'
 ].join('%n'); // git show format uses %n for newlines.
 
+// run git with an argument list; git is spawned directly (not through a shell), so
+// argument values such as commit revisions are passed through verbatim
 export function git(args) {
   if (process.env.PERCY_SKIP_GIT_CHECK === 'true') {
     return '';
   }
   try {
-    return cp.execSync(`git ${args}`, {
+    return cp.execFileSync('git', args, {
       stdio: ['ignore', 'pipe', 'ignore'],
       encoding: 'utf-8'
     });
@@ -26,9 +28,17 @@ export function git(args) {
   }
 }
 
+// a revision is passed to git as a positional argument, so it must not look like an option
+export function isGitRevision(rev) {
+  return typeof rev === 'string' && rev.length > 0 && !rev.startsWith('-');
+}
+
 // get raw commit data
 export function getCommitData(sha, branch, vars = {}) {
-  let raw = git(`show ${sha || 'HEAD'} --quiet --format=${GIT_COMMIT_FORMAT}`);
+  let rev = sha || 'HEAD';
+  let raw = isGitRevision(rev)
+    ? git(['show', rev, '--quiet', `--format=${GIT_COMMIT_FORMAT}`])
+    : '';
 
   // prioritize PERCY_GIT_* vars and fallback to GIT_* vars
   let get = key => vars[`PERCY_GIT_${key}`] ||
@@ -37,7 +47,7 @@ export function getCommitData(sha, branch, vars = {}) {
 
   return {
     sha: sha?.length === 40 ? sha : get('COMMIT_SHA'),
-    branch: branch || git('rev-parse --abbrev-ref HEAD') || null,
+    branch: branch || git(['rev-parse', '--abbrev-ref', 'HEAD']) || null,
     message: get('COMMIT_MESSAGE'),
     authorName: get('AUTHOR_NAME'),
     authorEmail: get('AUTHOR_EMAIL'),
@@ -54,7 +64,7 @@ export function getJenkinsSha() {
   return data.authorName === 'Jenkins' &&
     data.authorEmail === 'nobody@nowhere' &&
     data.message.match(/^Merge commit [^\s]+ into HEAD$/) &&
-    git('rev-parse HEAD^');
+    git(['rev-parse', 'HEAD^']);
 }
 
 // github actions are triggered by webhook events which are saved to the filesystem

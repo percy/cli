@@ -1,6 +1,6 @@
 import fs from 'fs';
 import PercyEnv from '@percy/env';
-import { git } from '@percy/env/utils';
+import { git, isGitRevision } from '@percy/env/utils';
 import logger from '@percy/logger';
 import Pako from 'pako';
 
@@ -555,7 +555,7 @@ export class PercyClient {
 
     commit ||= this.env.git.sha;
     if (!build && !commit) throw new Error('Missing build commit');
-    let sha = commit && (git(`rev-parse ${commit}`) || commit);
+    let sha = commit && ((isGitRevision(commit) && git(['rev-parse', commit])) || commit);
 
     let fetchData = async () => build
       ? (await this.getBuild(build)).data
