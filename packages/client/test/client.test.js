@@ -1213,6 +1213,30 @@ describe('PercyClient', () => {
         .toBeResolvedTo({ data: { attributes: { state: 'finished' } } });
     });
 
+    it('passes the provided commit to git as a single argument', async () => {
+      let git = mockgit().and.returnValue('COMMIT_SHA:resolved-sha');
+
+      api.reply('/projects/foo/bar/builds?filter[sha]=resolved-sha', () => [200, {
+        data: [{ attributes: { state: 'finished' } }]
+      }]);
+
+      await expectAsync(client.waitForBuild({ project: 'foo/bar', commit: 'abc def' }))
+        .toBeResolvedTo({ data: { attributes: { state: 'finished' } } });
+      expect(git).toHaveBeenCalledWith('rev-parse', 'abc def');
+    });
+
+    it('does not pass an option-like commit to git', async () => {
+      let git = mockgit();
+
+      api.reply('/projects/foo/bar/builds?filter[sha]=--abcdef', () => [200, {
+        data: [{ attributes: { state: 'finished' } }]
+      }]);
+
+      await expectAsync(client.waitForBuild({ project: 'foo/bar', commit: '--abcdef' }))
+        .toBeResolvedTo({ data: { attributes: { state: 'finished' } } });
+      expect(git.calls.allArgs().map(args => args[0])).not.toContain('rev-parse');
+    });
+
     it('defaults to the provided commit when revision parsing fails', async () => {
       mockgit().and.throwError(new Error('test'));
 
