@@ -102,6 +102,14 @@ describe('Percy', () => {
       expect(percy.config.snapshot.enableLayout).toBe(false);
     });
 
+    it('makes browsers the snapshot default, overriding the snapshot config', () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: ['chrome', 'safari_on_iphone'] });
+
+      percy = newPercy({ widths: [1000], browsers: ['firefox'] });
+
+      expect(percy.config.snapshot.browsers).toEqual(['chrome', 'safari_on_iphone']);
+    });
+
     it('leaves the snapshot config alone for invalid or unrelated visual config', () => {
       process.env.PERCY_VISUAL_CONFIG = '{ invalid json }';
       percy = newPercy({ widths: [1000], enableLayout: false });

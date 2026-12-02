@@ -43,14 +43,16 @@ const MAX_SUGGESTION_CALLS = 10;
 const MONITOR_ACTIVITY_TIMEOUT = 300000;
 const MONITORING_INTERVAL_MS = 5000; // 5 sec
 
-// Per-run enableLayout / Percy CSS from PERCY_VISUAL_CONFIG become snapshot defaults.
-// enableLayout overrides the config value; Percy CSS is appended to any configured CSS.
+// Per-run enableLayout / Percy CSS / browsers from PERCY_VISUAL_CONFIG become snapshot defaults.
+// enableLayout and browsers override the config value; Percy CSS is appended to configured CSS.
+// A snapshot's own browsers still win over this default.
 function applyVisualConfigSnapshotDefaults(config) {
-  let { enableLayout, percyCSS } = visualConfigSnapshotDefaults();
-  if (enableLayout == null && !percyCSS) return;
+  let { enableLayout, percyCSS, browsers } = visualConfigSnapshotDefaults();
+  if (enableLayout == null && !percyCSS && !browsers) return;
 
   config.snapshot ??= {};
   if (enableLayout != null) config.snapshot.enableLayout = enableLayout;
+  if (browsers) config.snapshot.browsers = browsers;
   // Skip CSS identical to the run's .percy.yml CSS, so it is not applied twice
   if (percyCSS && config.snapshot.percyCSS?.trim() !== percyCSS.trim()) {
     config.snapshot.percyCSS = [config.snapshot.percyCSS, percyCSS].filter(Boolean).join('\n');

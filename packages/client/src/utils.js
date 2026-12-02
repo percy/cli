@@ -313,6 +313,12 @@ export function visualConfigSnapshotDefaults() {
   if (typeof parsed.percyCssValue === 'string' && parsed.percyCssValue.trim()) {
     defaults.percyCSS = parsed.percyCssValue;
   }
+  let { browsers } = parsed;
+  let validBrowsers = Array.isArray(browsers) && browsers.length &&
+    browsers.every(b => typeof b === 'string' && b.trim());
+  if (validBrowsers) {
+    defaults.browsers = browsers;
+  }
   return defaults;
 }
 

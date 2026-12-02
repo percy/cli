@@ -84,5 +84,17 @@ describe('utils', () => {
       process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ enableLayout: 'yes', percyCssValue: ' \n' });
       expect(visualConfigSnapshotDefaults()).toEqual({});
     });
+
+    it('maps browsers', () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: ['chrome', 'safari_on_iphone'] });
+      expect(visualConfigSnapshotDefaults()).toEqual({ browsers: ['chrome', 'safari_on_iphone'] });
+    });
+
+    it('ignores empty or malformed browsers', () => {
+      for (let browsers of [[], 'chrome', ['chrome', 1], [' ']]) {
+        process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers });
+        expect(visualConfigSnapshotDefaults()).toEqual({});
+      }
+    });
   });
 });
