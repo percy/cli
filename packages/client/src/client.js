@@ -59,13 +59,10 @@ function makeRegions(regions, algorithm, algorithmConfiguration) {
 }
 
 const VISUAL_CONFIG_TOP_LEVEL_KEYS = new Set([
-  'enableLayout',
-  'percyCssValue',
   'compareWithPreviousRun',
   'diffIgnoreEnabled',
   'diffIgnorePercentage',
   'diffSensitivity',
-  'browsers',
   'intelliIgnore',
   'branchPerScan',
   'stagingBaseUrl'
@@ -129,10 +126,6 @@ function parseVisualConfigFromEnv(log) {
     visualConfig[key] = parsed[key];
   }
 
-  validateBoolean(visualConfig.enableLayout, 'enableLayout');
-  if (visualConfig.percyCssValue != null && typeof visualConfig.percyCssValue !== 'string') {
-    throw new Error("Invalid PERCY_VISUAL_CONFIG: 'percyCssValue' must be a string");
-  }
   validateBoolean(visualConfig.compareWithPreviousRun, 'compareWithPreviousRun');
   validateBoolean(visualConfig.branchPerScan, 'branchPerScan');
   if (visualConfig.stagingBaseUrl != null && !isHttpUrl(visualConfig.stagingBaseUrl)) {
@@ -142,13 +135,6 @@ function parseVisualConfigFromEnv(log) {
   validateNumberInRange(visualConfig.diffIgnorePercentage, 'diffIgnorePercentage');
   // 0-indexed like the project setting: 0 = Very Strict ... 4 = Very Relaxed
   validateIntegerRange(visualConfig.diffSensitivity, 'diffSensitivity', 0, 4);
-
-  if (visualConfig.browsers != null) {
-    if (!Array.isArray(visualConfig.browsers) || !visualConfig.browsers.every(b => typeof b === 'string')) {
-      throw new Error("Invalid PERCY_VISUAL_CONFIG: 'browsers' must be an array of strings");
-    }
-    visualConfig.browsers = normalizeBrowsers(visualConfig.browsers);
-  }
 
   if (visualConfig.intelliIgnore != null) {
     if (!visualConfig.intelliIgnore || typeof visualConfig.intelliIgnore !== 'object' ||

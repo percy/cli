@@ -804,10 +804,10 @@ describe('PercyClient', () => {
     });
 
     it('throws when PERCY_VISUAL_CONFIG boolean field has non-boolean value', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ enableLayout: 'yes' });
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ compareWithPreviousRun: 'yes' });
 
       await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'enableLayout' must be a boolean");
+        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'compareWithPreviousRun' must be a boolean");
     });
 
     it('sends branchPerScan and stagingBaseUrl in visual-config', async () => {
@@ -870,11 +870,24 @@ describe('PercyClient', () => {
       });
     });
 
-    it('throws when PERCY_VISUAL_CONFIG percyCssValue is not a string', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ percyCssValue: 123 });
+    // Snapshot options belong in .percy.yml; the API never reads them from visual-config.
+    it('drops snapshot options from visual-config with a warning', async () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({
+        diffSensitivity: 1,
+        enableLayout: true,
+        percyCssValue: '.ad { display: none; }',
+        browsers: ['chrome']
+      });
 
-      await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'percyCssValue' must be a string");
+      await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
+
+      expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
+        .toEqual({ diffSensitivity: 1 });
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'enableLayout'",
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'percyCssValue'",
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'browsers'"
+      ]));
     });
 
     it('throws when PERCY_VISUAL_CONFIG diffIgnorePercentage is out of range', async () => {
@@ -891,22 +904,6 @@ describe('PercyClient', () => {
 
       expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
         .toEqual(jasmine.objectContaining({ diffIgnorePercentage: 0.5 }));
-    });
-
-    it('throws when PERCY_VISUAL_CONFIG browsers is not an array of strings', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: 'chrome' });
-
-      await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'browsers' must be an array of strings");
-    });
-
-    it('creates a new build with visual-config browsers array', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: ['chrome', 'firefox'] });
-
-      await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
-
-      expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
-        .toEqual(jasmine.objectContaining({ browsers: jasmine.any(Array) }));
     });
 
     it('throws when PERCY_VISUAL_CONFIG intelliIgnore is not an object', async () => {
