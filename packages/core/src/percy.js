@@ -1,7 +1,7 @@
 import PercyClient from '@percy/client';
 import PercyConfig from '@percy/config';
 import logger from '@percy/logger';
-import { getProxy, visualConfigSnapshotDefaults } from '@percy/client/utils';
+import { getProxy } from '@percy/client/utils';
 import Browser from './browser.js';
 import { acquireLock, releaseLockSync } from './lock.js';
 import Pako from 'pako';
@@ -42,22 +42,6 @@ const MAX_SUGGESTION_CALLS = 10;
 // system metric eg: (cpu load && memory usage)
 const MONITOR_ACTIVITY_TIMEOUT = 300000;
 const MONITORING_INTERVAL_MS = 5000; // 5 sec
-
-// Per-run enableLayout / Percy CSS / browsers from PERCY_VISUAL_CONFIG become snapshot defaults.
-// enableLayout and browsers override the config value; Percy CSS is appended to configured CSS.
-// A snapshot's own browsers still win over this default.
-function applyVisualConfigSnapshotDefaults(config) {
-  let { enableLayout, percyCSS, browsers } = visualConfigSnapshotDefaults();
-  if (enableLayout == null && !percyCSS && !browsers) return;
-
-  config.snapshot ??= {};
-  if (enableLayout != null) config.snapshot.enableLayout = enableLayout;
-  if (browsers) config.snapshot.browsers = browsers;
-  // Skip CSS identical to the run's .percy.yml CSS, so it is not applied twice
-  if (percyCSS && config.snapshot.percyCSS?.trim() !== percyCSS.trim()) {
-    config.snapshot.percyCSS = [config.snapshot.percyCSS, percyCSS].filter(Boolean).join('\n');
-  }
-}
 
 const DYNAMIC_ISLAND_KEYS = ['dynamicIsland', 'dynamicIslandRect', 'screenSizePoints', 'deviceOrientation'];
 
@@ -129,8 +113,6 @@ export class Percy {
       overrides: options,
       path: configFile
     });
-
-    applyVisualConfigSnapshotDefaults(config);
 
     labels ??= config.percy?.labels;
     deferUploads ??= config.percy?.deferUploads;

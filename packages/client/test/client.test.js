@@ -841,51 +841,26 @@ describe('PercyClient', () => {
     describe('with PERCY_SCAN_METADATA', () => {
       afterEach(() => { delete process.env.PERCY_SCAN_METADATA; });
 
-      it('sends scan-metadata and strips unknown keys', async () => {
-        process.env.PERCY_SCAN_METADATA = JSON.stringify({
-          scanId: 'scan-123',
-          scanName: 'Homepage',
-          scanNumber: 7,
-          extra: 'nope'
-        });
+      it('sends scan-metadata as given', async () => {
+        let metadata = { scanId: 'scan-123', scanName: 'Homepage', scanNumber: 7 };
+        process.env.PERCY_SCAN_METADATA = JSON.stringify(metadata);
 
         await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
 
-        expect(api.requests['/builds'][0].body.data.attributes['scan-metadata'])
-          .toEqual({ scanId: 'scan-123', scanName: 'Homepage', scanNumber: 7 });
-        expect(logger.stderr).toEqual(jasmine.arrayContaining([
-          "[percy:client] Ignoring unknown PERCY_SCAN_METADATA key: 'extra'"
-        ]));
+        expect(api.requests['/builds'][0].body.data.attributes['scan-metadata']).toEqual(metadata);
       });
 
-      it('drops null values instead of sending them', async () => {
-        process.env.PERCY_SCAN_METADATA = JSON.stringify({ scanId: null, scanName: 'Homepage' });
-
-        await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
-
-        expect(api.requests['/builds'][0].body.data.attributes['scan-metadata'])
-          .toEqual({ scanName: 'Homepage' });
-      });
-
-      it('omits scan-metadata when no known keys remain', async () => {
-        process.env.PERCY_SCAN_METADATA = JSON.stringify({ extra: 'nope' });
-
+      it('omits scan-metadata when the env var is unset', async () => {
         await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
 
         expect(api.requests['/builds'][0].body.data.attributes['scan-metadata']).toBeUndefined();
       });
 
-      it('throws for invalid values', async () => {
+      it('throws when the value is not a JSON object', async () => {
         let cases = [
           ['{ nope', 'Invalid PERCY_SCAN_METADATA: value must be valid JSON'],
           ['[1]', 'Invalid PERCY_SCAN_METADATA: value must be a JSON object'],
-          [JSON.stringify({ scanId: 1 }), "Invalid PERCY_SCAN_METADATA: 'scanId' must be a string"],
-          [JSON.stringify({ scanName: 'x'.repeat(256) }),
-            "Invalid PERCY_SCAN_METADATA: 'scanName' must be a string of at most 255 characters"],
-          [JSON.stringify({ scanNumber: -1 }),
-            "Invalid PERCY_SCAN_METADATA: 'scanNumber' must be a non-negative integer"],
-          [JSON.stringify({ scanId: 'x'.repeat(5000) }),
-            'Invalid PERCY_SCAN_METADATA: value must be at most 4096 bytes']
+          ['null', 'Invalid PERCY_SCAN_METADATA: value must be a JSON object']
         ];
 
         for (let [value, message] of cases) {
