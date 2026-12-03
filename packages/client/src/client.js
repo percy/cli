@@ -59,14 +59,13 @@ function makeRegions(regions, algorithm, algorithmConfiguration) {
 }
 
 const VISUAL_CONFIG_TOP_LEVEL_KEYS = new Set([
-  'enableLayout',
-  'percyCssValue',
   'compareWithPreviousRun',
   'diffIgnoreEnabled',
   'diffIgnorePercentage',
   'diffSensitivity',
-  'browsers',
-  'intelliIgnore'
+  'intelliIgnore',
+  'branchPerScan',
+  'stagingBaseUrl'
 ]);
 
 const VISUAL_CONFIG_INTELLI_IGNORE_KEYS = new Set([
@@ -127,22 +126,15 @@ function parseVisualConfigFromEnv(log) {
     visualConfig[key] = parsed[key];
   }
 
-  validateBoolean(visualConfig.enableLayout, 'enableLayout');
-  if (visualConfig.percyCssValue != null && typeof visualConfig.percyCssValue !== 'string') {
-    throw new Error("Invalid PERCY_VISUAL_CONFIG: 'percyCssValue' must be a string");
-  }
   validateBoolean(visualConfig.compareWithPreviousRun, 'compareWithPreviousRun');
+  validateBoolean(visualConfig.branchPerScan, 'branchPerScan');
+  if (visualConfig.stagingBaseUrl != null && !isHttpUrl(visualConfig.stagingBaseUrl)) {
+    throw new Error("Invalid PERCY_VISUAL_CONFIG: 'stagingBaseUrl' must be an http(s) URL");
+  }
   validateBoolean(visualConfig.diffIgnoreEnabled, 'diffIgnoreEnabled');
   validateNumberInRange(visualConfig.diffIgnorePercentage, 'diffIgnorePercentage');
   // 0-indexed like the project setting: 0 = Very Strict ... 4 = Very Relaxed
   validateIntegerRange(visualConfig.diffSensitivity, 'diffSensitivity', 0, 4);
-
-  if (visualConfig.browsers != null) {
-    if (!Array.isArray(visualConfig.browsers) || !visualConfig.browsers.every(b => typeof b === 'string')) {
-      throw new Error("Invalid PERCY_VISUAL_CONFIG: 'browsers' must be an array of strings");
-    }
-    visualConfig.browsers = normalizeBrowsers(visualConfig.browsers);
-  }
 
   if (visualConfig.intelliIgnore != null) {
     if (!visualConfig.intelliIgnore || typeof visualConfig.intelliIgnore !== 'object' ||
@@ -184,6 +176,35 @@ function parseVisualConfigFromEnv(log) {
   }
 
   return visualConfig;
+}
+
+const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    return HTTP_PROTOCOLS.has(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+// PERCY_SCAN_METADATA: display-only scan details (scanId, scanName, scanNumber) for the build
+// page. Sent as-is; the API validates it.
+function parseScanMetadataFromEnv() {
+  let raw = process.env.PERCY_SCAN_METADATA;
+  if (!raw) return;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid PERCY_SCAN_METADATA: value must be valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid PERCY_SCAN_METADATA: value must be a JSON object');
+  }
+  return parsed;
 }
 
 // Validate project path arguments
@@ -335,6 +356,7 @@ export class PercyClient {
   } = {}) {
     this.log.debug('Creating a new build...');
     let visualConfig = parseVisualConfigFromEnv(this.log);
+    let scanMetadata = parseScanMetadataFromEnv();
     let source = 'user_created';
 
     if (process.env.PERCY_ORIGINATED_SOURCE) {
@@ -395,6 +417,7 @@ export class PercyClient {
           ...(dropinBaselineCandidate ? { 'dropin-baseline-candidate': true } : {}),
           ...(dropinBaselineSetup ? { 'dropin-baseline-setup': true } : {}),
           ...(visualConfig ? { 'visual-config': visualConfig } : {}),
+          ...(scanMetadata ? { 'scan-metadata': scanMetadata } : {}),
           ...(priority ? { priority: true } : {})
         },
         relationships: {

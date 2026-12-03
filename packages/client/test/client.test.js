@@ -804,17 +804,90 @@ describe('PercyClient', () => {
     });
 
     it('throws when PERCY_VISUAL_CONFIG boolean field has non-boolean value', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ enableLayout: 'yes' });
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ compareWithPreviousRun: 'yes' });
 
       await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'enableLayout' must be a boolean");
+        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'compareWithPreviousRun' must be a boolean");
     });
 
-    it('throws when PERCY_VISUAL_CONFIG percyCssValue is not a string', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ percyCssValue: 123 });
+    it('sends branchPerScan and stagingBaseUrl in visual-config', async () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({
+        branchPerScan: true,
+        stagingBaseUrl: 'https://staging.example.com'
+      });
+
+      await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
+
+      expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
+        .toEqual({ branchPerScan: true, stagingBaseUrl: 'https://staging.example.com' });
+    });
+
+    it('throws when PERCY_VISUAL_CONFIG branchPerScan is not a boolean', async () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ branchPerScan: 'yes' });
 
       await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'percyCssValue' must be a string");
+        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'branchPerScan' must be a boolean");
+    });
+
+    it('throws when PERCY_VISUAL_CONFIG stagingBaseUrl is not an http(s) URL', async () => {
+      for (let stagingBaseUrl of ['ftp://staging.example.com', 'not a url', 42]) {
+        process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ stagingBaseUrl });
+
+        await expectAsync(client.createBuild({ projectType: 'web' }))
+          .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'stagingBaseUrl' must be an http(s) URL");
+      }
+    });
+
+    describe('with PERCY_SCAN_METADATA', () => {
+      afterEach(() => { delete process.env.PERCY_SCAN_METADATA; });
+
+      it('sends scan-metadata as given', async () => {
+        let metadata = { scanId: 'scan-123', scanName: 'Homepage', scanNumber: 7 };
+        process.env.PERCY_SCAN_METADATA = JSON.stringify(metadata);
+
+        await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
+
+        expect(api.requests['/builds'][0].body.data.attributes['scan-metadata']).toEqual(metadata);
+      });
+
+      it('omits scan-metadata when the env var is unset', async () => {
+        await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
+
+        expect(api.requests['/builds'][0].body.data.attributes['scan-metadata']).toBeUndefined();
+      });
+
+      it('throws when the value is not a JSON object', async () => {
+        let cases = [
+          ['{ nope', 'Invalid PERCY_SCAN_METADATA: value must be valid JSON'],
+          ['[1]', 'Invalid PERCY_SCAN_METADATA: value must be a JSON object'],
+          ['null', 'Invalid PERCY_SCAN_METADATA: value must be a JSON object']
+        ];
+
+        for (let [value, message] of cases) {
+          process.env.PERCY_SCAN_METADATA = value;
+          await expectAsync(client.createBuild({ projectType: 'web' })).toBeRejectedWithError(message);
+        }
+      });
+    });
+
+    // Snapshot options belong in .percy.yml; the API never reads them from visual-config.
+    it('drops snapshot options from visual-config with a warning', async () => {
+      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({
+        diffSensitivity: 1,
+        enableLayout: true,
+        percyCssValue: '.ad { display: none; }',
+        browsers: ['chrome']
+      });
+
+      await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
+
+      expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
+        .toEqual({ diffSensitivity: 1 });
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'enableLayout'",
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'percyCssValue'",
+        "[percy:client] Ignoring unknown PERCY_VISUAL_CONFIG key: 'browsers'"
+      ]));
     });
 
     it('throws when PERCY_VISUAL_CONFIG diffIgnorePercentage is out of range', async () => {
@@ -831,22 +904,6 @@ describe('PercyClient', () => {
 
       expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
         .toEqual(jasmine.objectContaining({ diffIgnorePercentage: 0.5 }));
-    });
-
-    it('throws when PERCY_VISUAL_CONFIG browsers is not an array of strings', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: 'chrome' });
-
-      await expectAsync(client.createBuild({ projectType: 'web' }))
-        .toBeRejectedWithError("Invalid PERCY_VISUAL_CONFIG: 'browsers' must be an array of strings");
-    });
-
-    it('creates a new build with visual-config browsers array', async () => {
-      process.env.PERCY_VISUAL_CONFIG = JSON.stringify({ browsers: ['chrome', 'firefox'] });
-
-      await expectAsync(client.createBuild({ projectType: 'web' })).toBeResolved();
-
-      expect(api.requests['/builds'][0].body.data.attributes['visual-config'])
-        .toEqual(jasmine.objectContaining({ browsers: jasmine.any(Array) }));
     });
 
     it('throws when PERCY_VISUAL_CONFIG intelliIgnore is not an object', async () => {
