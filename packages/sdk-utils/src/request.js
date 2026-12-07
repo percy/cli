@@ -1,5 +1,4 @@
 import percy from './percy-info.js';
-import logger from './logger.js';
 
 // Helper to send a request to the local CLI API
 export async function request(path, options = {}) {
@@ -33,6 +32,12 @@ request.post = function post(url, json) {
   });
 };
 
+// true for the local Percy CLI server, which is never reached through a proxy
+function isLoopback(url) {
+  let { hostname } = new URL(url);
+  return hostname === 'localhost' || hostname === '[::1]' || /^127\./.test(hostname);
+}
+
 // environment specific implementation
 if (process.env.__PERCY_BROWSERIFIED__) {
   // use window.fetch in browsers
@@ -63,10 +68,10 @@ if (process.env.__PERCY_BROWSERIFIED__) {
         requestOptions.agent = agent;
       }
     } catch (error) {
-      // Failed to load proxy module or create proxy agent (e.g., missing proxy.js, invalid proxy config)
-      // Continue without proxy support - requests will go directly without proxy
-      /* istanbul ignore next */
-      logger('sdk-utils:request').debug(`Proxy agent unavailable: ${error.message}`);
+      // A broken proxy configuration (e.g. an unsupported PAC file) must not send
+      // traffic around the proxy, so only requests to the local Percy CLI go direct.
+      // No log here: logs are themselves sent to the local CLI through this function.
+      if (!isLoopback(url)) throw error;
     }
 
     return new Promise((resolve, reject) => {

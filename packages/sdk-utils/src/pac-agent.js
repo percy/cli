@@ -43,15 +43,17 @@ function readDataUrl(url) {
   return match[2] ? Buffer.from(data, 'base64').toString('utf8') : data;
 }
 
-// GETs a PAC file, following redirects. Sends the validators from the previous
-// response so an unchanged file comes back as a 304 with no body.
+// GETs a PAC file, following redirects. The validators from the last load are
+// sent only to the URL that served them, so an unchanged file comes back as a
+// 304 with no body. Resolves with the URL that answered, to scope validators.
 function requestPacFile(url, cache, timeout, redirects = 0) {
   return new Promise((resolve, reject) => {
     let { get } = url.protocol === 'https:' ? https : http;
+    let conditional = !!cache && cache.url === url.href;
     let headers = {};
 
-    if (cache?.etag) headers['if-none-match'] = cache.etag;
-    if (cache?.lastModified) headers['if-modified-since'] = cache.lastModified;
+    if (conditional && cache.etag) headers['if-none-match'] = cache.etag;
+    if (conditional && cache.lastModified) headers['if-modified-since'] = cache.lastModified;
 
     let req = get(url, { headers }, res => {
       let { statusCode, headers: resHeaders } = res;
@@ -59,18 +61,22 @@ function requestPacFile(url, cache, timeout, redirects = 0) {
       if (statusCode >= 300 && statusCode < 400 && statusCode !== 304 && resHeaders.location) {
         res.resume();
         if (redirects >= MAX_REDIRECTS) return reject(new Error(`Too many redirects loading PAC file: ${url.href}`));
-        let next = new URL(resHeaders.location, url);
+
+        let next;
+        try { next = new URL(resHeaders.location, url); } catch {
+          return reject(new Error(`Invalid redirect location "${resHeaders.location}" loading PAC file from ${url.href}`));
+        }
 
         // the PAC file decides where all traffic goes, so never trade https for a weaker scheme
         if (next.protocol !== 'https:' && (url.protocol === 'https:' || next.protocol !== 'http:')) {
           return reject(new Error(`Refusing to follow a redirect from ${url.href} to ${next.href} loading PAC file`));
         }
 
-        return resolve(requestPacFile(next, null, timeout, redirects + 1));
+        return resolve(requestPacFile(next, cache, timeout, redirects + 1));
       }
 
       // only a conditional request can be answered with "not modified"
-      if (statusCode === 304 && cache) {
+      if (statusCode === 304 && conditional) {
         res.resume();
         return resolve({ notModified: true });
       }
@@ -80,11 +86,17 @@ function requestPacFile(url, cache, timeout, redirects = 0) {
         return reject(new Error(`Failed to load PAC file from ${url.href}: HTTP ${statusCode}`));
       }
 
+      // a connection closed before the whole body arrived must not leave the load pending
+      // (on Node 14 an aborted response emits neither 'error' nor 'end')
+      let incomplete = () => reject(new Error(`Connection closed before the PAC file finished loading from ${url.href}`));
       let chunks = [];
       res.on('data', chunk => chunks.push(chunk));
       res.on('error', reject);
+      res.on('aborted', incomplete);
+      res.on('close', () => !res.complete && incomplete());
       res.on('end', () => resolve({
         code: Buffer.concat(chunks).toString('utf8'),
+        url: url.href,
         etag: resHeaders.etag,
         lastModified: resHeaders['last-modified']
       }));
@@ -132,30 +144,56 @@ export class PacProxyAgent extends Agent {
   }
 
   async loadResolver() {
-    let [qjs, code] = await Promise.all([getQuickJS(), this.loadPacFile()]);
+    let [qjs, file] = await Promise.all([getQuickJS(), this.loadPacFile()]);
     // the file was not modified since the last load
-    if (code == null) return this.resolver;
+    if (file.code == null) return this.resolver;
 
-    let hash = crypto.createHash('sha1').update(code).digest('hex');
-    if (this.resolver && this.resolverHash === hash) return this.resolver;
+    let hash = crypto.createHash('sha1').update(file.code).digest('hex');
 
-    this.resolver = createPacResolver(qjs, code, this.opts);
-    this.resolverHash = hash;
+    if (!this.resolver || this.resolverHash !== hash) {
+      // compile first: a file that fails to compile must not replace the active
+      // resolver's validators, or the next load would wrongly get a 304
+      this.resolver = createPacResolver(qjs, file.code, this.opts);
+      this.resolverHash = hash;
+    }
+
+    if (file.validators) this.cache = file.validators;
     return this.resolver;
   }
 
-  // Returns the PAC file contents, or null when an http(s) file is unchanged
+  // Returns `{ code, validators }`; `code` is null when an http(s) file is unchanged
   async loadPacFile() {
     let { protocol } = this.uri;
 
-    if (protocol === 'data:') return readDataUrl(this.uri);
-    if (protocol === 'file:') return fs.promises.readFile(fileURLToPath(this.uri), 'utf8');
+    if (protocol === 'data:') return { code: readDataUrl(this.uri) };
+    if (protocol === 'file:') return { code: await fs.promises.readFile(fileURLToPath(this.uri), 'utf8') };
 
     let res = await requestPacFile(this.uri, this.resolver && this.cache, this.pacTimeout);
-    if (res.notModified) return null;
+    if (res.notModified) return { code: null };
 
-    this.cache = { etag: res.etag, lastModified: res.lastModified };
-    return res.code;
+    return { code: res.code, validators: { url: res.url, etag: res.etag, lastModified: res.lastModified } };
+  }
+
+  // Returns the agent for one PAC route, or null for an unknown route type
+  async agentFor(type, target, tunnel) {
+    if (type === 'SOCKS' || type === 'SOCKS5' || type === 'SOCKS4') {
+      let { SocksProxyAgent } = await import('socks-proxy-agent');
+      return new SocksProxyAgent(`${type === 'SOCKS4' ? 'socks4a' : 'socks'}://${target}`, this.opts);
+    }
+
+    if (type === 'PROXY' || type === 'HTTP' || type === 'HTTPS') {
+      let proxyURL = `${type === 'HTTPS' ? 'https' : 'http'}://${target}`;
+
+      if (tunnel) {
+        let { HttpsProxyAgent } = await import('https-proxy-agent');
+        return new HttpsProxyAgent(proxyURL, this.opts);
+      }
+
+      let { HttpProxyAgent } = await import('http-proxy-agent');
+      return new HttpProxyAgent(proxyURL, this.opts);
+    }
+
+    return null;
   }
 
   // Called when the node-core HTTP client library is creating a new request
@@ -177,44 +215,27 @@ export class PacProxyAgent extends Agent {
     }
 
     for (let proxy of proxies) {
-      let agent = null;
-      let socket = null;
       let [type, target] = proxy.split(/\s+/);
 
-      if (type === 'DIRECT') {
-        socket = secureEndpoint
-          ? tls.connect(setServernameFromNonIpHost(opts))
-          : net.connect(opts);
-      } else if (type === 'SOCKS' || type === 'SOCKS5' || type === 'SOCKS4') {
-        let { SocksProxyAgent } = await import('socks-proxy-agent');
-        agent = new SocksProxyAgent(`${type === 'SOCKS4' ? 'socks4a' : 'socks'}://${target}`, this.opts);
-      } else if (type === 'PROXY' || type === 'HTTP' || type === 'HTTPS') {
-        let proxyURL = `${type === 'HTTPS' ? 'https' : 'http'}://${target}`;
-
-        if (secureEndpoint || isWebSocket) {
-          let { HttpsProxyAgent } = await import('https-proxy-agent');
-          agent = new HttpsProxyAgent(proxyURL, this.opts);
-        } else {
-          let { HttpProxyAgent } = await import('http-proxy-agent');
-          agent = new HttpProxyAgent(proxyURL, this.opts);
-        }
-      }
-
+      // a malformed entry (bad host, unknown type) moves on to the next route
       try {
-        if (socket) {
+        if (type === 'DIRECT') {
+          let socket = secureEndpoint
+            ? tls.connect(setServernameFromNonIpHost(opts))
+            : net.connect(opts);
+
           await once(socket, 'connect');
           req.emit('proxy', { proxy, socket });
           return socket;
         }
 
-        if (agent) {
-          let s = await agent.connect(req, opts);
-          if (!(s instanceof net.Socket)) throw new Error('Expected a `net.Socket` to be returned from agent');
-          req.emit('proxy', { proxy, socket: s });
-          return s;
-        }
+        let agent = await this.agentFor(type, target, secureEndpoint || isWebSocket);
+        if (!agent) throw new Error(`Could not determine proxy type for: ${proxy}`);
 
-        throw new Error(`Could not determine proxy type for: ${proxy}`);
+        let s = await agent.connect(req, opts);
+        if (!(s instanceof net.Socket)) throw new Error('Expected a `net.Socket` to be returned from agent');
+        req.emit('proxy', { proxy, socket: s });
+        return s;
       } catch (error) {
         req.emit('proxy', { proxy, error });
       }

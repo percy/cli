@@ -13,10 +13,11 @@ import vm from 'vm';
 export function shExpMatch(str, shexp) {
   let s = 0; let p = 0; let star = -1; let mark = 0;
   while (s < str.length) {
-    if (p < shexp.length && (shexp[p] === '?' || shexp[p] === str[s])) {
-      s++; p++;
-    } else if (p < shexp.length && shexp[p] === '*') {
+    // a `*` in the pattern is always a wildcard, even where the input has a literal `*`
+    if (p < shexp.length && shexp[p] === '*') {
       star = p++; mark = s;
+    } else if (p < shexp.length && (shexp[p] === '?' || shexp[p] === str[s])) {
+      s++; p++;
     } else if (star !== -1) {
       p = star + 1; s = ++mark;
     } else {

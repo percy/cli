@@ -150,6 +150,15 @@ describe('runPacScript — shExpMatch', () => {
     expect(runPacScript(script, 'http://api.percy.io/a/b', 'api.percy.io')).toBe('DIRECT');
   });
 
+  it('matches a literal * in the input against a * wildcard', () => {
+    const script = `
+      function FindProxyForURL(url, host) {
+        return shExpMatch("*x", "*") ? "PROXY match:1" : "DIRECT";
+      }
+    `;
+    expect(runPacScript(script, 'https://percy.io/', 'percy.io')).toBe('PROXY match:1');
+  });
+
   it('treats regex and glob metacharacters literally', () => {
     const script = `
       function FindProxyForURL(url, host) {
@@ -180,6 +189,9 @@ describe('shExpMatch', () => {
     expect(shExpMatch('abc', 'a**c')).toBe(true);
     expect(shExpMatch('abc', 'abc?')).toBe(false);
     expect(shExpMatch('abc', '')).toBe(false);
+    // a * in the pattern is a wildcard even where the input has a literal *
+    expect(shExpMatch('*x', '*')).toBe(true);
+    expect(shExpMatch('a*b', 'a*')).toBe(true);
   });
 
   it('stays fast on pathological star patterns', () => {

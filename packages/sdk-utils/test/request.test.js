@@ -154,6 +154,26 @@ describe('Utils Requests', () => {
       });
     });
 
+    describe('when the PAC file cannot be used', () => {
+      beforeEach(() => {
+        process.env.PERCY_PAC_FILE_URL = 'ftp://example.com/proxy.pac';
+      });
+
+      afterEach(() => {
+        delete process.env.PERCY_PAC_FILE_URL;
+      });
+
+      it('still reaches the local Percy CLI directly', async () => {
+        let res = await utils.request(server.address);
+        expect(res.body).toBe('test');
+      });
+
+      it('fails other requests instead of sending them around the proxy', async () => {
+        await expectAsync(utils.request('http://example.com/'))
+          .toBeRejectedWithError(/Unsupported PAC file protocol "ftp:"/);
+      });
+    });
+
     it('makes request successfully when no proxy is configured', async () => {
       let res = await utils.request(server.address);
       expect(res.body).toBe('test');

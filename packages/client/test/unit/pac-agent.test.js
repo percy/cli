@@ -253,6 +253,76 @@ describe('Unit / PacProxyAgent', () => {
       }));
     });
 
+    it('rejects a redirect to a malformed location', async () => {
+      let base = await servePac({ '/bad.pac': () => [302, { location: 'http://[' }] });
+
+      await expectAsync(new PacProxyAgent(`${base}/bad.pac`).getResolver())
+        .toBeRejectedWithError(`Invalid redirect location "http://[" loading PAC file from ${base}/bad.pac`);
+    });
+
+    it('rejects a response that closes before its body is complete', async () => {
+      pacServer = await listen(http.createServer((req, res) => {
+        res.writeHead(200, { 'content-length': '100' });
+        res.write('function');
+        setTimeout(() => res.socket.destroy(), 10);
+      }));
+
+      await expectAsync(new PacProxyAgent(`http://127.0.0.1:${pacServer.port}/proxy.pac`).getResolver())
+        .toBeRejectedWithError(/Connection closed before the PAC file finished loading|aborted/);
+    });
+
+    it('sends validators only to the URL that served them', async () => {
+      let requests = [];
+      let redirect = true;
+      let base = await servePac({
+        '/entry.pac': req => {
+          requests.push(['entry', req.headers['if-none-match']]);
+          return redirect ? [302, { location: '/policy.pac' }] : [200, { etag: '"v1"' }, pacFile('PROXY b:2')];
+        },
+        '/policy.pac': req => {
+          requests.push(['policy', req.headers['if-none-match']]);
+          if (req.headers['if-none-match'] === '"v1"') return [304, {}];
+          return [200, { etag: '"v1"' }, pacFile('PROXY a:1')];
+        }
+      });
+
+      let agent = new PacProxyAgent(`${base}/entry.pac`);
+      let first = await agent.getResolver();
+      expect(await agent.getResolver()).toBe(first);
+
+      // the entry URL now serves a different file under the same etag
+      redirect = false;
+      expect(await (await agent.getResolver())('http://example.com/')).toEqual('PROXY b:2');
+      expect(requests).toEqual([
+        ['entry', undefined], ['policy', undefined],
+        ['entry', undefined], ['policy', '"v1"'],
+        ['entry', undefined]
+      ]);
+    });
+
+    it('keeps the active validators when a changed file fails to compile', async () => {
+      let requests = [];
+      let file = { etag: '"v1"', body: pacFile('PROXY a:1') };
+      let base = await servePac({
+        '/proxy.pac': req => {
+          requests.push(req.headers['if-none-match']);
+          if (req.headers['if-none-match'] === file.etag) return [304, {}];
+          return [200, { etag: file.etag }, file.body];
+        }
+      });
+
+      let agent = new PacProxyAgent(`${base}/proxy.pac`);
+      await agent.getResolver();
+
+      file = { etag: '"v2"', body: 'function FindProxyForURL( {' };
+      await expectAsync(agent.getResolver()).toBeRejected();
+
+      file = { etag: '"v3"', body: pacFile('PROXY c:3') };
+      expect(await (await agent.getResolver())('http://example.com/')).toEqual('PROXY c:3');
+      // the failed load did not record "v2", so the next request revalidated against "v1"
+      expect(requests).toEqual([undefined, '"v1"', '"v1"']);
+    });
+
     it('reuses the resolver for identical contents and rebuilds it when they change', async () => {
       let result = 'DIRECT';
       let base = await servePac({ '/proxy.pac': () => [200, {}, pacFile(result)] });
@@ -333,6 +403,14 @@ describe('Unit / PacProxyAgent', () => {
       ]);
       expect(res.proxies[4].error.message).toEqual('Could not determine proxy type for: BOGUS x');
       expect(res.proxies.slice(0, 4).every(p => p.error)).toBe(true);
+    });
+
+    it('moves on to the next route when a proxy entry cannot be parsed', async () => {
+      let res = await get(`http://127.0.0.1:${target.port}/`, new PacProxyAgent(dataUrl('PROXY [bad; DIRECT')));
+
+      expect(res.body).toEqual('target');
+      expect(res.proxies.map(p => p.proxy)).toEqual(['PROXY [bad', 'DIRECT']);
+      expect(res.proxies[0].error).toBeDefined();
     });
 
     it('falls back to a direct connection when asked to', async () => {

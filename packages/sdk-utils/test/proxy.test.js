@@ -868,8 +868,10 @@ describe('sdk-utils proxy', () => {
 
       expect(() => proxyAgentFor('http://localhost:5338/percy/log'))
         .toThrowError(/Unsupported PAC file protocol "ftp:"/);
-      // the error log is sent to the CLI through this same function, which now goes direct
-      expect(proxyAgentFor('http://localhost:5338/percy/log')).toBeNull();
+      // the error log is sent to the CLI through this same function: the cached failure
+      // is thrown again without logging, so nothing loops
+      expect(() => proxyAgentFor('http://localhost:5338/percy/log'))
+        .toThrowError(/Unsupported PAC file protocol "ftp:"/);
       expect(logSpy.calls.allArgs().filter(([, lvl]) => lvl === 'error').length).toEqual(2);
     });
 

@@ -305,9 +305,12 @@ export function proxyAgentFor(url, options) {
   let { protocol, hostname } = new URL(url);
   let cachekey = `${protocol}//${hostname}`;
 
-  // If we already have a cached agent, return it
+  // If we already have a cached agent, return it; a cached failure is thrown
+  // again without logging, so the error log below is written once
   if (cache.has(cachekey)) {
-    return cache.get(cachekey);
+    let cached = cache.get(cachekey);
+    if (cached instanceof Error) throw cached;
+    return cached;
   }
 
   try {
@@ -331,7 +334,7 @@ export function proxyAgentFor(url, options) {
   } catch (error) {
     // remember the failure before logging it: an error log is sent to the CLI with this
     // same function, and without the cached result it would fail and log again, forever
-    cache.set(cachekey, null);
+    cache.set(cachekey, error);
     logger('sdk-utils:proxy').error(`Failed to create proxy agent: ${error.message}`);
     throw error;
   }
