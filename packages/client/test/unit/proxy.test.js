@@ -1,8 +1,9 @@
 import { ProxyHttpAgent, ProxyHttpsAgent, createPacAgent, getProxy, proxyAgentFor } from '../../src/proxy.js';
-import pacAgent from '@percy/sdk-utils/pac-agent';
+import { createRequire } from 'module';
 import logger from '@percy/logger/test/helpers';
 
-const { PacProxyAgent } = pacAgent;
+// the same module instance proxy.js loads
+const { PacProxyAgent } = createRequire(import.meta.url)('@percy/sdk-utils/pac-agent');
 
 describe('proxy', () => {
   describe('getProxy', () => {

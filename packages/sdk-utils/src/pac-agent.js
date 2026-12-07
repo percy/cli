@@ -246,7 +246,4 @@ export class PacProxyAgent extends Agent {
   }
 }
 
-// the default export is this module's namespace, as in ./index.js, so other
-// packages can `import pacAgent from '@percy/sdk-utils/pac-agent'` whether they
-// load the CommonJS build natively or through Babel
-export * as default from './pac-agent.js';
+export default PacProxyAgent;

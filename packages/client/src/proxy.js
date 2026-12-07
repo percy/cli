@@ -4,9 +4,7 @@ import http from 'http';
 import https from 'https';
 import logger from '@percy/logger';
 import { stripQuotesAndSpaces } from '@percy/env/utils';
-import pacAgent from '@percy/sdk-utils/pac-agent';
-
-const { PacProxyAgent } = pacAgent;
+import { createRequire } from 'module';
 
 /**
  * Primary proxy implementation for Percy CLI
@@ -19,10 +17,18 @@ const { PacProxyAgent } = pacAgent;
 const CRLF = '\r\n';
 const STATUS_REG = /^HTTP\/1.[01] (\d*)/;
 
+// The PAC agent lives in @percy/sdk-utils, which is published as CommonJS. It is
+// loaded with require(), when first needed, because the repo's dev loader maps ESM
+// imports of @percy packages to their ESM sources, which a CommonJS package can only
+// load through Babel. Named `cjsRequire` for the reason given in
+// @percy/cli-command/src/lockfileDiff.js.
+const cjsRequire = createRequire(import.meta.url);
+
 // function to create PAC proxy agent
 export function createPacAgent(pacUrl, options = {}) {
   pacUrl = stripQuotesAndSpaces(pacUrl);
   try {
+    const { PacProxyAgent } = cjsRequire('@percy/sdk-utils/pac-agent');
     const agent = new PacProxyAgent(pacUrl, {
       keepAlive: true,
       ...options
