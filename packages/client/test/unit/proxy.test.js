@@ -2,8 +2,9 @@ import { ProxyHttpAgent, ProxyHttpsAgent, createPacAgent, getProxy, proxyAgentFo
 import { createRequire } from 'module';
 import logger from '@percy/logger/test/helpers';
 
-// the same module instance proxy.js loads
-const { PacProxyAgent } = createRequire(import.meta.url)('@percy/sdk-utils/pac-agent');
+// the same module instance proxy.js loads; required lazily so loading this file
+// does not need a built @percy/sdk-utils
+const PacProxyAgent = () => createRequire(import.meta.url)('@percy/sdk-utils/pac-agent').PacProxyAgent;
 
 describe('proxy', () => {
   describe('getProxy', () => {
@@ -42,7 +43,7 @@ describe('proxy', () => {
       const pacUrl = 'http://example.com/proxy.pac';
       const options = { keepAlive: true };
       const agent = createPacAgent(pacUrl, options);
-      expect(agent).toBeInstanceOf(PacProxyAgent);
+      expect(agent).toBeInstanceOf(PacProxyAgent());
     });
 
     it('should throw an error if PAC proxy agent creation fails', () => {
@@ -95,7 +96,7 @@ describe('proxy', () => {
       const url = 'http://example.com';
       const options = {};
       const agent = proxyAgentFor(url, options);
-      expect(agent).toBeInstanceOf(PacProxyAgent);
+      expect(agent).toBeInstanceOf(PacProxyAgent());
     });
 
     it('should create a separately cached agent for an explicit proxy, ignoring PAC', () => {
@@ -104,7 +105,7 @@ describe('proxy', () => {
       expect(agent).toBeInstanceOf(ProxyHttpsAgent);
       expect(agent.proxy).toBe('http://localhost:8118');
       expect(proxyAgentFor(url, { proxy: 'http://localhost:8118' })).toBe(agent);
-      expect(proxyAgentFor(url)).toBeInstanceOf(PacProxyAgent);
+      expect(proxyAgentFor(url)).toBeInstanceOf(PacProxyAgent());
     });
 
     it('logs an error and throws when proxy agent creation fails', () => {
