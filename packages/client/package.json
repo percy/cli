@@ -36,12 +36,7 @@
     "@percy/config": "1.33.2-beta.2",
     "@percy/env": "1.33.2-beta.2",
     "@percy/logger": "1.33.2-beta.2",
-    "@tootallnate/quickjs-emscripten": "^0.23.0",
-    "agent-base": "^7.1.2",
-    "http-proxy-agent": "^7.0.0",
-    "https-proxy-agent": "^7.0.6",
-    "pac-resolver": "^7.0.1",
-    "pako": "^2.1.0",
-    "socks-proxy-agent": "^8.0.5"
+    "@percy/sdk-utils": "1.33.2-beta.2",
+    "pako": "^2.1.0"
   }
 }

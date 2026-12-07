@@ -27,6 +27,7 @@
       "node": "./dist/index.js",
       "default": "./dist/bundle.js"
     },
+    "./pac-agent": "./dist/pac-agent.js",
     "./test/helpers": {
       "node": "./test/helpers.js",
       "default": "./test/client.js"

@@ -38,7 +38,7 @@ const STATUS_REG = /^HTTP\/1.[01] (\d*)/;
  *
  * WHAT'S DIFFERENT FROM CLIENT VERSION:
  * ====================================
- * - PAC support uses a local copy of the client PacProxyAgent (pac-agent.js)
+ * - PAC support lives in ./pac-agent.js; @percy/client imports it from here
  * - Removed @percy/env dependency (inlined stripQuotesAndSpaces function)
  * - Uses local logger instead of @percy/logger
  * - Simplified error handling and logging

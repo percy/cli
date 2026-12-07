@@ -13,8 +13,9 @@ import { getQuickJS } from '@tootallnate/quickjs-emscripten';
 /**
  * PAC proxy agent, adapted from pac-proxy-agent@7 (MIT, Nathan Rajlich).
  *
- * NOTE: Copied from @percy/client/src/pac-agent.js for the same module
- * compatibility reasons as proxy.js. Keep the two in sync.
+ * NOTE: This is the only copy. @percy/client imports it as
+ * `@percy/sdk-utils/pac-agent`; it lives here because sdk-utils must stay
+ * self-contained (see the note at the top of ./proxy.js).
  *
  * pac-proxy-agent loads the PAC file through get-uri, which pulls in basic-ftp
  * for ftp:// URLs and carries its advisories into every install. This version
@@ -245,4 +246,7 @@ export class PacProxyAgent extends Agent {
   }
 }
 
-export default PacProxyAgent;
+// the default export is this module's namespace, as in ./index.js, so other
+// packages can `import pacAgent from '@percy/sdk-utils/pac-agent'` whether they
+// load the CommonJS build natively or through Babel
+export * as default from './pac-agent.js';

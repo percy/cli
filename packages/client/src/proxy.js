@@ -4,7 +4,9 @@ import http from 'http';
 import https from 'https';
 import logger from '@percy/logger';
 import { stripQuotesAndSpaces } from '@percy/env/utils';
-import { PacProxyAgent } from './pac-agent.js';
+import pacAgent from '@percy/sdk-utils/pac-agent';
+
+const { PacProxyAgent } = pacAgent;
 
 /**
  * Primary proxy implementation for Percy CLI
