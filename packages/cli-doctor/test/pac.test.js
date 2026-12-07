@@ -6,7 +6,7 @@
  * full fetch → evaluate → classify pipeline without system config access.
  */
 
-import { runPacScript, findInObject, PACDetector } from '../src/checks/pac.js';
+import { runPacScript, findInObject, PACDetector, shExpMatch } from '../src/checks/pac.js';
 import { createPacServer, createHttpServer, withEnv, buildPacScript } from './helpers.js';
 import childProcess from 'child_process';
 import fsMod from 'fs';
@@ -140,6 +140,26 @@ describe('runPacScript — shExpMatch', () => {
     expect(runPacScript(script, 'https://percy.io/', 'percy.io')).toBe('DIRECT');
   });
 
+  it('* also matches across / (shell expression, not a path glob)', () => {
+    const script = `
+      function FindProxyForURL(url, host) {
+        return shExpMatch(url, "https://*.percy.io/*") ? "PROXY match:1" : "DIRECT";
+      }
+    `;
+    expect(runPacScript(script, 'https://api.percy.io/a/b/c?x=1', 'api.percy.io')).toBe('PROXY match:1');
+    expect(runPacScript(script, 'http://api.percy.io/a/b', 'api.percy.io')).toBe('DIRECT');
+  });
+
+  it('treats regex and glob metacharacters literally', () => {
+    const script = `
+      function FindProxyForURL(url, host) {
+        return shExpMatch(host, "[a-z].{x,y}+") ? "PROXY match:1" : "DIRECT";
+      }
+    `;
+    expect(runPacScript(script, 'https://[a-z].{x,y}+/', '[a-z].{x,y}+')).toBe('PROXY match:1');
+    expect(runPacScript(script, 'https://a.x/', 'a.x')).toBe('DIRECT');
+  });
+
   it('rejects excessively long patterns (> 256 chars) safely', () => {
     const longPat = 'a'.repeat(300);
     const script = `
@@ -150,6 +170,22 @@ describe('runPacScript — shExpMatch', () => {
     // Should not throw, and should return DIRECT (no match for oversized pattern)
     expect(() => runPacScript(script, 'https://percy.io/', 'percy.io')).not.toThrow();
     expect(runPacScript(script, 'https://percy.io/', 'percy.io')).toBe('DIRECT');
+  });
+});
+
+describe('shExpMatch', () => {
+  it('handles trailing and repeated stars', () => {
+    expect(shExpMatch('', '')).toBe(true);
+    expect(shExpMatch('', '***')).toBe(true);
+    expect(shExpMatch('abc', 'a**c')).toBe(true);
+    expect(shExpMatch('abc', 'abc?')).toBe(false);
+    expect(shExpMatch('abc', '')).toBe(false);
+  });
+
+  it('stays fast on pathological star patterns', () => {
+    const start = Date.now();
+    expect(shExpMatch('a'.repeat(5000), '*a*a*a*a*a*a*a*a*b')).toBe(false);
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });
 

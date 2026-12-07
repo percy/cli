@@ -42,7 +42,12 @@
     "@percy/logger": "1.33.2-beta.2",
     "glob-to-regexp": "^0.4.1"
   },
-  "optionalDependencies": {
-    "snyk-nodejs-lockfile-parser": "2.10.4"
+  "peerDependencies": {
+    "snyk-nodejs-lockfile-parser": "^2.10.4"
+  },
+  "peerDependenciesMeta": {
+    "snyk-nodejs-lockfile-parser": {
+      "optional": true
+    }
   }
 }

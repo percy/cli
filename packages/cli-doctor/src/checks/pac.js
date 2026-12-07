@@ -3,7 +3,29 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import vm from 'vm';
-import { minimatch } from 'minimatch';
+
+/**
+ * PAC shExpMatch(): a shell-expression match over the whole string, where `*`
+ * matches any run of characters (including `/` and `.`) and `?` matches exactly
+ * one character. Every other character is literal. Iterative two-pointer match,
+ * O(str * pattern) worst case with no regex and no backtracking blow-up.
+ */
+export function shExpMatch(str, shexp) {
+  let s = 0; let p = 0; let star = -1; let mark = 0;
+  while (s < str.length) {
+    if (p < shexp.length && (shexp[p] === '?' || shexp[p] === str[s])) {
+      s++; p++;
+    } else if (p < shexp.length && shexp[p] === '*') {
+      star = p++; mark = s;
+    } else if (star !== -1) {
+      p = star + 1; s = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < shexp.length && shexp[p] === '*') p++;
+  return p === shexp.length;
+}
 
 // Test URL used when evaluating PAC scripts
 const PAC_TEST_URL = 'https://percy.io/';
@@ -356,8 +378,7 @@ export function runPacScript(script, url, host) {
       value: (str, shexp) => {
         if (typeof str !== 'string' || typeof shexp !== 'string') return false;
         if (shexp.length > 256) return false;
-        // minimatch handles * and ? exactly as PAC shExpMatch requires.
-        return minimatch(str, shexp, { dot: true, nocase: false });
+        return shExpMatch(str, shexp);
       },
       enumerable: true
     },

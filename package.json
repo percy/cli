@@ -63,5 +63,8 @@
     "nyc": "^15.1.0",
     "rollup": "^2.53.2",
     "tsd": "^0.31.2"
+  },
+  "optionalDependencies": {
+    "snyk-nodejs-lockfile-parser": "2.10.4"
   }
 }
