@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import vm from 'vm';
-import { minimatch } from 'minimatch';
+import minimatch from 'minimatch';
 
 // Test URL used when evaluating PAC scripts
 const PAC_TEST_URL = 'https://percy.io/';
