@@ -1,9 +1,34 @@
 import percy from './percy-info.js';
 import logger from './logger.js';
+import remoteHost from './remote-address.js';
+
+// remote hosts that have already been warned about in this process
+const warnedHosts = new Set();
+
+// Warn once per host when the server address is not this machine. This must stay
+// synchronous, since some SDKs rely on the request being issued synchronously.
+function warnIfRemote(url) {
+  let host = remoteHost(url);
+  if (!host || warnedHosts.has(host)) return;
+
+  // add before logging so that logging cannot loop back here
+  warnedHosts.add(host);
+
+  // remote is false so the warning is not sent to the host it is about
+  logger.log('utils', 'warn', `PERCY_SERVER_ADDRESS points to ${host}, which is not this machine. ` +
+    'Percy will run a script from that host in the browser under test and send it ' +
+    'page content and cookies. Make sure you trust it.', {}, false);
+}
 
 // Helper to send a request to the local CLI API
 export async function request(path, options = {}) {
-  let url = path.startsWith('http') ? path : `${percy.address}${path}`;
+  let url = path;
+
+  if (!path.startsWith('http')) {
+    url = `${percy.address}${path}`;
+    warnIfRemote(url);
+  }
+
   let response = await request.fetch(url, options);
 
   // maybe parse response body as json

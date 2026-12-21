@@ -38,6 +38,13 @@ percy.config === {} // .percy.yml config
 percy.domScript === fs.readFile(require.resolve('@percy/dom'))
 ```
 
+#### Remote server addresses
+
+`PERCY_SERVER_ADDRESS` may point to a CLI in another container or host. When it names a host other
+than this machine, a warning is logged once per host in each process, and requests carry on as
+usual. SDKs run the script served by that address in the browser under test and send it page content
+and cookies, so only use a remote host that you trust.
+
 ### `isPercyEnabled()`
 
 Returns `true` or `false` if the Percy CLI API server is running. Calls the server's `/healthcheck`
