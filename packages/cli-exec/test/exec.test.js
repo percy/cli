@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { logger, api, setupTest } from '@percy/cli-command/test/helpers';
+import { logger, api, setupTest, createTestServer } from '@percy/cli-command/test/helpers';
 import exec from '@percy/cli-exec';
 describe('percy exec', () => {
   beforeEach(async () => {
@@ -30,6 +30,10 @@ describe('percy exec', () => {
     delete process.env.PERCY_PARTIAL_BUILD;
     delete process.env.PERCY_CLIENT_ERROR_LOGS;
     delete process.env.PERCY_DISABLE_SYSTEM_MONITORING;
+    // exec writes these into its own environment for the command
+    delete process.env.PERCY_SERVER_ADDRESS;
+    delete process.env.PERCY_CLI_API;
+    delete process.env.PERCY_SERVER_TOKEN;
   });
 
   describe('projectType is app', () => {
@@ -465,5 +469,154 @@ describe('percy exec', () => {
       jasmine.stringMatching('\\[percy] Running "node '),
       '[percy] Finalized build #1: https://percy.io/test/test/123'
     ]));
+  });
+
+  describe('server identity', () => {
+    const UNREACHABLE = 'http://localhost:1';
+    const noop = ['--', 'node', '--eval', ''];
+    let holder;
+
+    // answers like a CLI server would, to stand in for a process that took the port
+    function holdPort(port) {
+      return createTestServer({
+        default: () => [200, {
+          'Content-Type': 'application/json',
+          'X-Percy-Core-Version': '1.0.0'
+        }, { success: true }]
+      }, port);
+    }
+
+    // a child that requests the healthcheck the way SDKs resolve its address
+    function healthcheckScript(port) {
+      return [
+        'const http = require("http");',
+        'const get = base => new Promise(done => {',
+        '  http.get(new URL("/percy/healthcheck", base), res => res.resume().on("end", done))',
+        '    .on("error", done);',
+        '});',
+        'get(process.env.PERCY_SERVER_ADDRESS)',
+        `  .then(() => get(process.env.PERCY_CLI_API || "http://localhost:${port}"));`
+      ].join('');
+    }
+
+    function expectUnreachable() {
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_CLI_API).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_SERVER_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+    }
+
+    beforeEach(() => {
+      delete process.env.PERCY_CLI_API;
+      delete process.env.PERCY_SERVER_TOKEN;
+    });
+
+    afterEach(async () => {
+      await holder?.close();
+      holder = null;
+    });
+
+    it('points the command at no server when another process holds the port (PER-8888)', async () => {
+      holder = await holdPort(5338);
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] Skipping visual tests'
+      ]));
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        jasmine.stringContaining('exited with status: 0')
+      ]));
+      expect(holder.requests).toEqual([]);
+      expectUnreachable();
+    });
+
+    it('points the command at no server when another process holds a custom port', async () => {
+      holder = await holdPort(4567);
+
+      await exec(['--port=4567', '--', 'node', '--eval', healthcheckScript(4567)]);
+
+      expect(holder.requests).toEqual([]);
+      expectUnreachable();
+    });
+
+    it('points the command at no server when start fails after listening', async () => {
+      let { default: Percy } = await import('@percy/core');
+      spyOn(Percy.prototype, 'renderingTypeProject').and.throwError('failed after listening');
+
+      await exec(noop);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] Skipping visual tests'
+      ]));
+      expectUnreachable();
+    });
+
+    it('points the command at no server when start fails before listening', async () => {
+      delete process.env.PERCY_TOKEN;
+
+      await exec(noop);
+
+      expectUnreachable();
+    });
+
+    it('points the command at no server when percy is disabled', async () => {
+      process.env.PERCY_ENABLE = '0';
+
+      await exec(noop);
+
+      expectUnreachable();
+    });
+
+    it('preserves a user-set PERCY_CLI_API when start fails', async () => {
+      process.env.PERCY_CLI_API = 'http://localhost:9999';
+      delete process.env.PERCY_TOKEN;
+
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_CLI_API).toEqual('http://localhost:9999');
+    });
+
+    it('exports the server address and a new token for every run', async () => {
+      let inherited = 'inherited-'.repeat(4);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+
+      await exec(noop);
+
+      let first = process.env.PERCY_SERVER_TOKEN;
+      expect(first).toMatch(/^[0-9a-f]{64}$/);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
+
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+      expect(process.env.PERCY_SERVER_TOKEN).not.toEqual(first);
+
+      let logs = JSON.stringify(logger.instance.query(() => true));
+      expect(logs).not.toContain(first);
+      expect(logs).not.toContain(process.env.PERCY_SERVER_TOKEN);
+      expect(logs).not.toContain(inherited);
+    }, 60000);
+
+    it('lets the command verify the server with the token', async () => {
+      await exec(['--', 'node', '--eval', [
+        'const http = require("http");',
+        'const { createHmac, randomBytes } = require("crypto");',
+        'const nonce = randomBytes(32).toString("hex");',
+        'const url = new URL("/percy/healthcheck", process.env.PERCY_SERVER_ADDRESS);',
+        'process.exitCode = 3;',
+        'http.get(url, { headers: { "x-percy-nonce": nonce } }, res => {',
+        '  const proof = createHmac("sha256", process.env.PERCY_SERVER_TOKEN)',
+        '    .update(nonce).digest("hex");',
+        '  process.exitCode = res.headers["x-percy-proof"] === proof ? 0 : 2;',
+        '  res.resume();',
+        '});'
+      ].join('')]);
+
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        jasmine.stringContaining('exited with status: 0')
+      ]));
+    });
   });
 });

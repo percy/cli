@@ -1,4 +1,5 @@
 import os from 'os';
+import { randomBytes } from 'crypto';
 import command from '@percy/cli-command';
 import logger from '@percy/logger';
 import start from './start.js';
@@ -8,6 +9,9 @@ import replay from './replay.js';
 import { waitForTimeout } from '@percy/client/utils';
 import { yieldTo } from '@percy/cli-command/utils';
 import { findBaselineProvider, maybeSeedBaseline } from './baseline.js';
+
+// nothing listens on this privileged port, so SDKs take their "Percy is not running" path
+const UNREACHABLE_ADDRESS = 'http://localhost:1';
 
 export const exec = command('exec', {
   description: 'Start and stop Percy around a supplied command',
@@ -66,6 +70,9 @@ export const exec = command('exec', {
     exit(127, `Command not found "${command}"`, false);
   }
 
+  // a secret for this run only, which lets SDKs verify that the server they reach is ours
+  let serverToken = randomBytes(32).toString('hex');
+
   // attempt to start percy if enabled
   if (!percy) {
     log.warn('Percy is disabled');
@@ -99,6 +106,8 @@ export const exec = command('exec', {
         }
       }
 
+      // the server listens during start, so it needs the token beforehand
+      percy.serverToken = serverToken;
       yield* percy.yield.start();
     } catch (error) {
       if (error.name === 'AbortError') throw error;
@@ -108,7 +117,15 @@ export const exec = command('exec', {
   }
 
   // provide SDKs with useful env vars
-  env.PERCY_SERVER_ADDRESS = percy?.address();
+  if (percy?.readyState === 1) {
+    env.PERCY_SERVER_ADDRESS = percy.address();
+  } else {
+    // we do not own the port, so never send SDKs to it (some only read PERCY_CLI_API)
+    env.PERCY_SERVER_ADDRESS = UNREACHABLE_ADDRESS;
+    env.PERCY_CLI_API ||= UNREACHABLE_ADDRESS;
+  }
+
+  env.PERCY_SERVER_TOKEN = serverToken;
   env.PERCY_BUILD_ID = percy?.build?.id;
   env.PERCY_BUILD_URL = percy?.build?.url;
   env.PERCY_LOGLEVEL = log.loglevel();

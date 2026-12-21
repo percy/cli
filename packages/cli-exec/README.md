@@ -116,3 +116,23 @@ Global options:
   -h, --help             Display command help
 ```
 <!-- commandsstop -->
+
+## Server identity
+
+`percy exec` gives the command a new secret on every run, in `PERCY_SERVER_TOKEN`. SDKs that
+support it use the token to check that the server they reach is the CLI of this run, and the
+token is never sent over HTTP. See the [API server](../core#api-server) for the headers.
+
+`percy exec:start` runs apart from your tests, so it cannot hand them a token. To use one, set
+`PERCY_SERVER_TOKEN` to the same random value (at least 32 printable characters without spaces)
+for both the `exec:start` process and your tests.
+
+## When Percy cannot start
+
+If Percy is disabled or fails to start, for example because another process holds the port, the
+command still runs, but `percy exec` sets `PERCY_SERVER_ADDRESS` to `http://localhost:1` so that
+SDKs do not talk to whatever is on the port. `PERCY_CLI_API` is set to the same address unless
+you have set it yourself.
+
+This also applies to a second `percy exec` run on the same host and port: give each concurrent
+run its own `--port`, and set `PERCY_CLI_API` to match it if your SDK reads that variable.
