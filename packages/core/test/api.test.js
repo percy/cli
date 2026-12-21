@@ -2649,7 +2649,10 @@ describe('API Server', () => {
     const MARKERS = ['marker-header', 'marker-user', 'marker-pass', 'marker-cookie', BASIC];
     const PAGE_URL = 'http://localhost:8000/';
     // copies the config object Percy places in the page to the test server
-    const LEAK = "await fetch('/leak', { method: 'POST', body: JSON.stringify(window.__PERCY__.config) })";
+    // Requests a basic auth protected path from a script. An unanswered challenge must not be a
+    // page resource, or the page never finishes loading; the request is aborted instead.
+    const CHALLENGE = "let stop = new AbortController(); setTimeout(() => stop.abort(), 2000); await fetch('/auth', { signal: stop.signal }).catch(() => {});";
+    const LEAK = `${CHALLENGE} await fetch('/leak', { method: 'POST', body: JSON.stringify(window.__PERCY__.config) });`;
     const configured = () => ({
       requestHeaders: { 'X-Percy-Marker': 'marker-header' },
       authorization: { username: 'marker-user', password: 'marker-pass' },
@@ -2706,17 +2709,19 @@ describe('API Server', () => {
           let { pathname } = req.url;
           seen.push({ pathname, headers: req.headers, body: req.body?.toString() });
 
-          if (pathname === '/auth.css') {
+          if (pathname === '/auth') {
             return req.headers.authorization
-              ? [200, 'text/css', 'p {}']
+              ? [200, 'text/plain', 'ok']
               : [401, { 'WWW-Authenticate': 'Basic', 'Content-Type': 'text/plain' }, 'Unauthorized'];
           }
+
+          if (pathname === '/style.css') return [200, 'text/css', 'p {}'];
 
           if (pathname === '/sitemap.xml') {
             return [200, 'application/xml', `<urlset><url><loc>${PAGE_URL}</loc></url></urlset>`];
           }
 
-          return [200, 'text/html', '<link rel="stylesheet" href="/auth.css"><p>Snapshot</p>'];
+          return [200, 'text/html', '<link rel="stylesheet" href="/style.css"><p>Snapshot</p>'];
         }
       });
     });
@@ -2735,7 +2740,7 @@ describe('API Server', () => {
       await snapshot({ name: 'remote', url: PAGE_URL, execute: LEAK });
 
       expect(requestsTo('/leak').length).toBeGreaterThan(0);
-      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+      expect(requestsTo('/auth').length).toBeGreaterThan(0);
       expectNoMarkers(seen);
 
       expectNoMarkers(await request('/percy/healthcheck'));
@@ -2756,7 +2761,7 @@ describe('API Server', () => {
 
         expect(requestsTo('/')[0].headers['x-percy-marker']).toEqual('marker-header');
         expect(requestsTo('/')[0].headers.cookie).toContain('marker=marker-cookie');
-        expect(requestsTo('/auth.css').map(r => r.headers.authorization)).toContain(`Basic ${BASIC}`);
+        expect(requestsTo('/auth').map(r => r.headers.authorization)).toContain(`Basic ${BASIC}`);
         expect(requestsTo('/leak')[0].body).toContain('marker-pass');
 
         let health = await request('/percy/healthcheck');
@@ -2805,7 +2810,7 @@ describe('API Server', () => {
 
     it('withholds credentials for every form of posted snapshot', async () => {
       fs.$vol.fromJSON({
-        './public/index.html': `<link rel="stylesheet" href="${PAGE_URL}auth.css"><p>Static</p>`
+        './public/index.html': `<link rel="stylesheet" href="${PAGE_URL}style.css"><p>Static</p>`
       });
       await startPercy();
       fakePeer(LAN_PEER);
@@ -2819,7 +2824,7 @@ describe('API Server', () => {
       ]) {
         seen.length = 0;
         await snapshot(body);
-        expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+        expect(requestsTo('/style.css').length).toBeGreaterThan(0);
         expectNoMarkers(seen);
       }
     });
@@ -2844,14 +2849,14 @@ describe('API Server', () => {
     it('does not serve a protected asset from the shared cache', async () => {
       await startPercy();
       await snapshot({ name: 'local', url: PAGE_URL });
-      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+      expect(requestsTo('/style.css').length).toBeGreaterThan(0);
 
       seen.length = 0;
       fakePeer(LAN_PEER);
       await snapshot({ name: 'remote', url: PAGE_URL });
 
       // fetched again, without credentials, rather than answered from the cache
-      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+      expect(requestsTo('/style.css').length).toBeGreaterThan(0);
       expectNoMarkers(seen);
     });
 
@@ -2913,6 +2918,7 @@ describe('API Server', () => {
       await snapshot({
         name: 'own',
         url: PAGE_URL,
+        execute: CHALLENGE,
         discovery: {
           requestHeaders: { 'X-Own': 'own-header' },
           authorization: { username: 'own-user', password: 'own-pass' }
@@ -2921,16 +2927,16 @@ describe('API Server', () => {
 
       let own = Buffer.from('own-user:own-pass').toString('base64');
       expect(requestsTo('/')[0].headers['x-own']).toEqual('own-header');
-      expect(requestsTo('/auth.css').map(r => r.headers.authorization)).toContain(`Basic ${own}`);
+      expect(requestsTo('/auth').map(r => r.headers.authorization)).toContain(`Basic ${own}`);
 
       seen.length = 0;
       await snapshot({
         name: 'own-dom',
         url: PAGE_URL,
-        domSnapshot: { html: '<link rel="stylesheet" href="/auth.css">', cookies: 'a=own-cookie' }
+        domSnapshot: { html: '<link rel="stylesheet" href="/style.css">', cookies: 'a=own-cookie' }
       });
 
-      expect(requestsTo('/auth.css')[0].headers.cookie).toContain('a=own-cookie');
+      expect(requestsTo('/style.css')[0].headers.cookie).toContain('a=own-cookie');
       expectNoMarkers(seen);
     });
 
@@ -2966,7 +2972,7 @@ describe('API Server', () => {
       await snapshot({ name: 'second', url: PAGE_URL });
 
       // the stylesheet comes from the shared cache
-      expect(requestsTo('/auth.css')).toEqual([]);
+      expect(requestsTo('/style.css')).toEqual([]);
 
       let spy = spyOn(percy, 'snapshot').and.resolveTo();
       await snapshot({ name: 'third', url: PAGE_URL });
