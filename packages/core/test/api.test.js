@@ -1,7 +1,7 @@
 import os from 'os';
 import path from 'path';
 import PercyConfig from '@percy/config';
-import { logger, api, setupTest, fs } from './helpers/index.js';
+import { logger, api, setupTest, createTestServer, fs } from './helpers/index.js';
 import Percy from '@percy/core';
 import WebdriverUtils from '@percy/webdriver-utils';
 import { getPercyDomPath, _applyHttpReadOnlyStripping } from '../src/api.js';
@@ -2640,6 +2640,337 @@ describe('API Server', () => {
         let [payload] = percy.upload.calls.mostRecent().args;
         expect(payload.tiles[0].statusBarHeight).toBe(47);
       });
+    });
+  });
+
+  describe('discovery credentials and remote callers (PER-8620)', () => {
+    const LAN_PEER = '192.168.1.50';
+    const BASIC = Buffer.from('marker-user:marker-pass').toString('base64');
+    const MARKERS = ['marker-header', 'marker-user', 'marker-pass', 'marker-cookie', BASIC];
+    const PAGE_URL = 'http://localhost:8000/';
+    // copies the config object Percy places in the page to the test server
+    const LEAK = "await fetch('/leak', { method: 'POST', body: JSON.stringify(window.__PERCY__.config) })";
+    const configured = () => ({
+      requestHeaders: { 'X-Percy-Marker': 'marker-header' },
+      authorization: { username: 'marker-user', password: 'marker-pass' },
+      cookies: { marker: 'marker-cookie' }
+    });
+
+    let server, seen, peer, serverHost;
+
+    // makes the server see every following request as coming from `remoteAddress`
+    function fakePeer(remoteAddress, localAddress = '192.168.1.10') {
+      peer = { remoteAddress, localAddress };
+    }
+
+    async function startPercy(discovery = configured()) {
+      percy = await Percy.start({
+        token: 'PERCY_TOKEN',
+        port: 1337,
+        snapshot: { widths: [1000] },
+        discovery: { concurrency: 1, ...discovery },
+        clientInfo: 'client-info',
+        environmentInfo: 'env-info'
+      });
+
+      percy.server.on('connection', socket => {
+        let real = { remoteAddress: socket.remoteAddress, localAddress: socket.localAddress };
+
+        for (let key of Object.keys(real)) {
+          Object.defineProperty(socket, key, {
+            get: () => peer ? peer[key] : real[key],
+            configurable: true
+          });
+        }
+      });
+    }
+
+    const post = (path, body) => request(path, { method: 'POST', body });
+    const snapshot = (body, query = '') => post(`/percy/snapshot${query}`, body);
+    const requestsTo = pathname => seen.filter(r => r.pathname === pathname);
+
+    function expectNoMarkers(value) {
+      let text = JSON.stringify(value);
+      for (let marker of MARKERS) expect(text).not.toContain(marker);
+    }
+
+    beforeEach(async () => {
+      // keeps these tests independent of any default refusal of remote callers
+      serverHost = process.env.PERCY_SERVER_HOST;
+      process.env.PERCY_SERVER_HOST = '::';
+      peer = null;
+      seen = [];
+
+      server = await createTestServer({
+        default: req => {
+          let { pathname } = req.url;
+          seen.push({ pathname, headers: req.headers, body: req.body?.toString() });
+
+          if (pathname === '/auth.css') {
+            return req.headers.authorization
+              ? [200, 'text/css', 'p {}']
+              : [401, { 'WWW-Authenticate': 'Basic', 'Content-Type': 'text/plain' }, 'Unauthorized'];
+          }
+
+          if (pathname === '/sitemap.xml') {
+            return [200, 'application/xml', `<urlset><url><loc>${PAGE_URL}</loc></url></urlset>`];
+          }
+
+          return [200, 'text/html', '<link rel="stylesheet" href="/auth.css"><p>Snapshot</p>'];
+        }
+      });
+    });
+
+    afterEach(async () => {
+      await percy.stop();
+      await server.close();
+      if (serverHost === undefined) delete process.env.PERCY_SERVER_HOST;
+      else process.env.PERCY_SERVER_HOST = serverHost;
+    });
+
+    it('withholds configured discovery credentials from a caller on another host (PER-8620)', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'remote', url: PAGE_URL, execute: LEAK });
+
+      expect(requestsTo('/leak').length).toBeGreaterThan(0);
+      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+
+      expectNoMarkers(await request('/percy/healthcheck'));
+      expectNoMarkers(await request('/percy/config'));
+      await expectAsync(post('/percy/config', { snapshot: { widths: [375] } }))
+        .toBeRejectedWithError(/not allowed from another host/);
+    });
+
+    it('keeps configured discovery credentials for callers on the same host', async () => {
+      // without the shared cache, so both snapshots request every asset from the server
+      await startPercy({ ...configured(), disableCache: true });
+
+      for (let [name, address] of [['loopback'], ['own-address', '192.168.1.10']]) {
+        if (address) fakePeer(address, address);
+        seen.length = 0;
+
+        await snapshot({ name, url: PAGE_URL, execute: LEAK });
+
+        expect(requestsTo('/')[0].headers['x-percy-marker']).toEqual('marker-header');
+        expect(requestsTo('/')[0].headers.cookie).toContain('marker=marker-cookie');
+        expect(requestsTo('/auth.css').map(r => r.headers.authorization)).toContain(`Basic ${BASIC}`);
+        expect(requestsTo('/leak')[0].body).toContain('marker-pass');
+
+        let health = await request('/percy/healthcheck');
+        expect(health.config.discovery.authorization.password).toEqual('marker-pass');
+        let { config } = await request('/percy/config');
+        expect(config.discovery.cookies).toEqual({ marker: 'marker-cookie' });
+      }
+    });
+
+    it('does not send credentials to the caller\'s own URL without a script', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'plain', url: PAGE_URL });
+
+      expect(requestsTo('/').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+    });
+
+    it('withholds cookies configured in array form', async () => {
+      await startPercy({ cookies: [{ name: 'marker', value: 'marker-cookie' }] });
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'array-cookies', url: PAGE_URL });
+
+      expect(requestsTo('/').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+      expectNoMarkers(await request('/percy/healthcheck'));
+    });
+
+    it('does not let a remote caller add a DOM transformation', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+      let body = { snapshot: { domTransformation: 'window.pwned = true' } };
+
+      await expectAsync(post('/percy/config', body)).toBeRejectedWithError(/another host/);
+      // a body on a GET would be applied too
+      await expectAsync(request('/percy/config', {
+        method: 'GET',
+        body,
+        headers: { 'Content-Length': Buffer.byteLength(JSON.stringify(body)) }
+      })).toBeRejectedWithError(/another host/);
+
+      expect(percy.config.snapshot.domTransformation).toBeUndefined();
+    });
+
+    it('withholds credentials for every form of posted snapshot', async () => {
+      fs.$vol.fromJSON({
+        './public/index.html': `<link rel="stylesheet" href="${PAGE_URL}auth.css"><p>Static</p>`
+      });
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      for (let body of [
+        JSON.stringify(PAGE_URL),
+        [{ name: 'array', url: PAGE_URL, execute: LEAK }],
+        { snapshots: [{ name: 'list', url: PAGE_URL, execute: LEAK }] },
+        { sitemap: `${PAGE_URL}sitemap.xml` },
+        { serve: './public' }
+      ]) {
+        seen.length = 0;
+        await snapshot(body);
+        expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+        expectNoMarkers(seen);
+      }
+    });
+
+    it('ignores a snapshot body that tries to turn withholding off', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      await snapshot({
+        name: 'override',
+        url: PAGE_URL,
+        execute: LEAK,
+        withholdCredentials: false,
+        meta: { withholdCredentials: false },
+        discovery: { disableCache: false }
+      });
+
+      expect(requestsTo('/leak').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+    });
+
+    it('does not serve a protected asset from the shared cache', async () => {
+      await startPercy();
+      await snapshot({ name: 'local', url: PAGE_URL });
+      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+
+      seen.length = 0;
+      fakePeer(LAN_PEER);
+      await snapshot({ name: 'remote', url: PAGE_URL });
+
+      // fetched again, without credentials, rather than answered from the cache
+      expect(requestsTo('/auth.css').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+    });
+
+    it('does not trust headers that claim the caller is local', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      for (let headers of [
+        { Origin: 'http://localhost:6006' },
+        { Host: 'localhost' },
+        { 'X-Forwarded-For': '127.0.0.1', Forwarded: 'for=127.0.0.1' }
+      ]) {
+        expectNoMarkers(await request('/percy/healthcheck', { headers }));
+      }
+    });
+
+    it('treats every other peer address as another host', async () => {
+      await startPercy();
+
+      for (let address of ['10.0.0.5', '::ffff:10.0.0.5', 'fe80::1%en0', 'fd00::1', '', undefined]) {
+        fakePeer(address);
+        expectNoMarkers(await request('/percy/healthcheck'));
+      }
+    });
+
+    it('withholds credentials from async snapshot requests', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'async', url: PAGE_URL, execute: LEAK }, '?async');
+      await percy.idle();
+
+      expect(requestsTo('/leak').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+    });
+
+    it('withholds credentials when a snapshot is retried', async () => {
+      await startPercy();
+      percy.config.discovery.retry = true;
+      let page = percy.browser.page.bind(percy.browser);
+      let spy = spyOn(percy.browser, 'page').and.callFake(async options => {
+        if (spy.calls.count() === 1) throw new Error('first attempt fails');
+        return page(options);
+      });
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'retried', url: PAGE_URL, execute: LEAK });
+
+      expect(spy.calls.count()).toEqual(2);
+      expect(spy.calls.allArgs().map(([o]) => o.withholdCredentials)).toEqual([true, true]);
+      expect(requestsTo('/leak').length).toBeGreaterThan(0);
+      expectNoMarkers(seen);
+    });
+
+    it('still uses credentials and cookies the caller sends with a snapshot', async () => {
+      await startPercy();
+      fakePeer(LAN_PEER);
+
+      await snapshot({
+        name: 'own',
+        url: PAGE_URL,
+        discovery: {
+          requestHeaders: { 'X-Own': 'own-header' },
+          authorization: { username: 'own-user', password: 'own-pass' }
+        }
+      });
+
+      let own = Buffer.from('own-user:own-pass').toString('base64');
+      expect(requestsTo('/')[0].headers['x-own']).toEqual('own-header');
+      expect(requestsTo('/auth.css').map(r => r.headers.authorization)).toContain(`Basic ${own}`);
+
+      seen.length = 0;
+      await snapshot({
+        name: 'own-dom',
+        url: PAGE_URL,
+        domSnapshot: { html: '<link rel="stylesheet" href="/auth.css">', cookies: 'a=own-cookie' }
+      });
+
+      expect(requestsTo('/auth.css')[0].headers.cookie).toContain('a=own-cookie');
+      expectNoMarkers(seen);
+    });
+
+    it('warns once, reports the count at stop, and logs no credential', async () => {
+      await startPercy();
+      let telemetry = spyOn(percy, 'sendCacheTelemetry').and.callThrough();
+      fakePeer(LAN_PEER);
+
+      await snapshot({ name: 'one', url: PAGE_URL });
+      await snapshot({ name: 'two', url: PAGE_URL });
+      await percy.stop();
+      await percy.stop();
+
+      expect(logger.stderr.filter(line => (
+        line.includes('not used for callers on other hosts')
+      )).length).toEqual(1);
+      expectNoMarkers([logger.stdout, logger.stderr]);
+      expect(telemetry.calls.allArgs().filter(([message]) => (
+        message === 'discovery_credentials_withheld'
+      ))).toEqual([['discovery_credentials_withheld', { count: 2 }]]);
+    });
+
+    it('changes nothing for a remote caller when no credentials are configured', async () => {
+      await startPercy({});
+      fakePeer(LAN_PEER);
+
+      let health = await request('/percy/healthcheck');
+      expect(health.config).toEqual(percy.config);
+      await post('/percy/config', { snapshot: { widths: [1000] } });
+
+      await snapshot({ name: 'first', url: PAGE_URL, discovery: { authorization: { username: 'own' } } });
+      seen.length = 0;
+      await snapshot({ name: 'second', url: PAGE_URL });
+
+      // the stylesheet comes from the shared cache
+      expect(requestsTo('/auth.css')).toEqual([]);
+
+      let spy = spyOn(percy, 'snapshot').and.resolveTo();
+      await snapshot({ name: 'third', url: PAGE_URL });
+      expect(spy).toHaveBeenCalledOnceWith({ name: 'third', url: PAGE_URL }, {});
     });
   });
 });

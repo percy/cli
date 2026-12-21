@@ -4,6 +4,7 @@ import logger from '@percy/logger';
 import { normalize } from '@percy/config/utils';
 import { getPackageJSON, Server, percyAutomateRequestHandler, percyBuildEventHandler, computeResponsiveWidths, encodeURLSearchParams } from './utils.js';
 import { ServerError, isLoopbackOrigin } from './server.js';
+import { isSameHost, hasDiscoveryCredentials, withoutDiscoveryCredentials } from './remote-peer.js';
 import WebdriverUtils from '@percy/webdriver-utils';
 import { handleSyncJob } from './snapshot.js';
 import { getMaestroHierarchyDrift } from './maestro-hierarchy.js';
@@ -98,6 +99,29 @@ function assertNotCrossOrigin(req) {
   }
 }
 
+// The server has no caller authentication, so a caller on another host is neither lent nor shown
+// the discovery credentials in the customer's config (CWE-306, PER-8620).
+function withholdsCredentials(percy, req) {
+  return !isSameHost(req.socket) && hasDiscoveryCredentials(percy.config);
+}
+
+// The config as this caller may see it
+function visibleConfig(percy, req) {
+  return withholdsCredentials(percy, req) ? withoutDiscoveryCredentials(percy.config) : percy.config;
+}
+
+// Counts snapshot requests made without the configured credentials, warning on the first one
+function noteWithheldSnapshot(percy) {
+  percy.withheldSnapshotRequests = (percy.withheldSnapshotRequests ?? 0) + 1;
+  if (percy.withheldSnapshotRequests > 1) return;
+
+  logger('core:server').warn(
+    'Configured discovery credentials (request headers, basic auth and cookies) are not used ' +
+    'for callers on other hosts. Headers and basic auth can be sent with each snapshot as ' +
+    '`discovery.requestHeaders` and `discovery.authorization`.'
+  );
+}
+
 // Log levels an SDK may forward through POST /percy/log.
 const SDK_LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 
@@ -165,7 +189,7 @@ export function createPercyServer(percy, port) {
     .route('get', '/percy/healthcheck', (req, res) => res.json(200, {
       build: percy.testing?.build ?? percy.build,
       loglevel: percy.loglevel(),
-      config: percy.config,
+      config: visibleConfig(percy, req),
       widths: {
         // This is always needed even if width is passed
         mobile: percy.deviceDetails ? percy.deviceDetails.map((d) => d.width) : [],
@@ -204,9 +228,14 @@ export function createPercyServer(percy, port) {
   // get or set config options
     .route(['get', 'post'], '/percy/config', async (req, res) => {
       // POST mutation is blocked cross-origin by the general middleware above.
+      // A body is applied whatever the method, so it is what marks a write.
+      if (req.body && withholdsCredentials(percy, req)) {
+        throw new ServerError(403, 'Config changes are not allowed from another host while discovery credentials are configured');
+      }
+
       let body = req.body && stripBlockedConfigFields(req.body, logger('core:server'));
       return res.json(200, {
-        config: body ? percy.set(body) : percy.config,
+        config: body ? percy.set(body) : visibleConfig(percy, req),
         success: true
       });
     })
@@ -235,7 +264,13 @@ export function createPercyServer(percy, port) {
       let data;
       const snapshotPromise = {};
       const isAsync = req.url.searchParams.has('async');
-      const snapshot = percy.snapshot(req.body, snapshotPromise);
+      // passed only when withholding, so other calls keep their two arguments
+      const restrictions = [];
+      if (withholdsCredentials(percy, req)) {
+        noteWithheldSnapshot(percy);
+        restrictions.push({ withholdCredentials: true });
+      }
+      const snapshot = percy.snapshot(req.body, snapshotPromise, ...restrictions);
       if (!isAsync) await snapshot;
 
       if (percy.syncMode(req.body)) {

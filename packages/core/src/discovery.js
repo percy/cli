@@ -660,6 +660,7 @@ export function createDiscoveryQueue(percy) {
             userAgent: snapshot.discovery.userAgent,
             fontDomains: snapshot.discovery.fontDomains,
             captureMockedServiceWorker: snapshot.discovery.captureMockedServiceWorker,
+            withholdCredentials: snapshot.withholdCredentials,
             meta: { ...snapshot.meta, snapshotURL: snapshot.url },
 
             // pass domain validation context for auto-allowlisting

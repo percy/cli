@@ -28,6 +28,19 @@ export function isLoopbackOrigin(origin) {
   }
 }
 
+// Returns true only when a socket peer address is a loopback address: 127.0.0.0/8, ::1, or an
+// IPv4-mapped 127.0.0.0/8 address. Anything else, including a missing address, is not loopback
+// so callers fail closed. The address must come from the socket, never from a request header.
+export function isLoopbackAddress(address) {
+  if (!address || typeof address !== 'string') return false;
+  let host = address.toLowerCase().split('%')[0];
+  if (host.startsWith('::ffff:')) host = host.slice(7);
+  if (/^127(\.\d{1,3}){3}$/.test(host)) {
+    return host.split('.').every(n => Number(n) <= 255);
+  }
+  return host === '::1' || host === '0:0:0:0:0:0:0:1';
+}
+
 // custom incoming message adds a `url` and `body` properties containing the parsed URL and message
 // buffer respectively; both available after the 'end' event is emitted
 export class IncomingMessage extends http.IncomingMessage {

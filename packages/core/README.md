@@ -89,6 +89,23 @@ be found at `http://localhost:5338/` or at the provided `port` number.
 - POST `/percy/snapshot` – Calls [`#snapshot()`](#snapshotoptions) with provided snapshot options
 - POST `/percy/stop` - Remotely [stops](#stopforce) the running `Percy` instance
 
+##### Callers on other hosts
+
+The server does not authenticate callers. When the config sets `discovery.requestHeaders`,
+`discovery.authorization` or `discovery.cookies`, those values are not used or shown for a request
+from another host (for example an SDK in a second container, with `PERCY_SERVER_HOST` set on the
+CLI):
+
+- `/percy/healthcheck` and `/percy/config` leave them out of the returned config
+- config changes through `/percy/config` are refused with a 403
+- snapshots are discovered without them, and without the shared resource cache
+
+Such a caller can send headers and basic auth with each snapshot, as the `discovery.requestHeaders`
+and `discovery.authorization` snapshot options. Configured cookies have no per-snapshot option.
+
+A caller counts as on the same host when it connects over loopback or from the address it connected
+to. A caller forwarded through a local proxy or tunnel therefore counts as local.
+
 ### `#stop([force])`
 
 Stopping a `Percy` instance will wait for any pending snapshots, close the asset discovery browser,

@@ -25,6 +25,7 @@ import {
   createSnapshotsQueue,
   validateSnapshotOptions
 } from './snapshot.js';
+import { withoutDiscoveryCredentials } from './remote-peer.js';
 import {
   discoverSnapshotResources,
   createDiscoveryQueue,
@@ -515,7 +516,16 @@ export class Percy {
       // analytics, ordered after so a slow pager hop cannot delay the logs.
       await this.sendBuildLogs();
       await this.sendCacheSummary();
+      await this.sendWithheldCredentialsSummary();
     }
+  }
+
+  // Reports once how many snapshot requests ran without the configured discovery credentials
+  async sendWithheldCredentialsSummary() {
+    let count = this.withheldSnapshotRequests;
+    if (!count) return;
+    this.withheldSnapshotRequests = 0;
+    await this.sendCacheTelemetry('discovery_credentials_withheld', { count });
   }
 
   // Single egress point for cache-tier telemetry. Used by sendCacheSummary
@@ -627,13 +637,16 @@ export class Percy {
   // Takes one or more snapshots of a page while discovering resources to upload with the resulting
   // snapshots. Once asset discovery has completed for the provided snapshots, the queued task will
   // resolve and an upload task will be queued separately.
-  snapshot(options, snapshotPromise = {}) {
+  //
+  // With `withholdCredentials`, the discovery credentials in the config are not used; credentials
+  // given in the snapshot options still apply.
+  snapshot(options, snapshotPromise = {}, { withholdCredentials = false } = {}) {
     if (this.readyState !== 1) {
       throw new Error('Not running');
     } else if (this.build?.error) {
       throw new Error(this.build.error);
     } else if (Array.isArray(options)) {
-      return yieldAll(options.map(o => this.yield.snapshot(o, snapshotPromise)));
+      return yieldAll(options.map(o => this.yield.snapshot(o, snapshotPromise, { withholdCredentials })));
     }
 
     // accept a url for a sitemap or snapshot
@@ -684,14 +697,25 @@ export class Percy {
         }
 
         // gather snapshots and discover snapshot resources
+        let snapshots = yield* gatherSnapshots(options, {
+          meta: { build: this.build },
+          config: withholdCredentials ? withoutDiscoveryCredentials(this.config) : this.config
+        });
+
+        // set after gathering, so snapshot options cannot override either; the shared
+        // resource cache holds assets that were fetched with the configured credentials
+        if (withholdCredentials) {
+          for (let snapshot of snapshots) {
+            snapshot.withholdCredentials = true;
+            snapshot.discovery = { ...snapshot.discovery, disableCache: true };
+          }
+        }
+
         yield* discoverSnapshotResources(this.#discovery, {
           skipDiscovery: this.skipDiscovery,
           dryRun: this.dryRun,
           checkAndUpdateConcurrency: this.checkAndUpdateConcurrency.bind(this),
-          snapshots: yield* gatherSnapshots(options, {
-            meta: { build: this.build },
-            config: this.config
-          })
+          snapshots
         }, snapshot => {
           // archive snapshot to disk if configured
           if (this.archiveDir) {

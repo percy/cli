@@ -3,6 +3,7 @@ import logger from '@percy/logger';
 import Network from './network.js';
 import { exposeClosedShadowRoots } from './closed-shadow.js';
 import { PERCY_DOM } from './api.js';
+import { withoutDiscoveryCredentials } from './remote-peer.js';
 import {
   hostname,
   waitFor,
@@ -122,6 +123,8 @@ export class Page {
     this.enableJavaScript = options.enableJavaScript ?? true;
     this.network = new Network(this, options);
     this.meta = options.meta;
+    // must be set before the listeners below, which read it
+    this.withholdCredentials = options.withholdCredentials;
     this._initializeLoadTimeout();
 
     session.on('Runtime.executionContextCreated', this._handleExecutionContextCreated);
@@ -188,7 +191,8 @@ export class Page {
     }
 
     let navigate = async () => {
-      const userPassedCookie = this.session.browser.cookies;
+      // configured cookies; cookies captured with a DOM snapshot are passed in `cookies`
+      const userPassedCookie = this.withholdCredentials ? [] : this.session.browser.cookies;
       // set cookies before navigation so we can default the domain to this hostname
       if (!skipCookies && (userPassedCookie.length || cookies)) {
         let defaultDomain = hostname(url);
@@ -426,8 +430,11 @@ export class Page {
       this.contextId = event.context.id;
 
       // inject global percy config as soon as possible
+      let { config } = this.browser.percy;
+      if (this.withholdCredentials) config = withoutDiscoveryCredentials(config);
+
       this.eval(`window.__PERCY__ = ${
-        JSON.stringify({ config: this.browser.percy.config })
+        JSON.stringify({ config })
       };`).catch(this.session._handleClosedError);
     }
   }
