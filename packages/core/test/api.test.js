@@ -144,6 +144,54 @@ describe('API Server', () => {
     expect(percy.config).toEqual(expected);
   });
 
+  it('does not pollute Object.prototype through POST /percy/config (PER-8625)', async () => {
+    await percy.start();
+    let before = percy.config;
+
+    try {
+      await request('/percy/config', {
+        method: 'POST',
+        body: { constructor: { prototype: { per8625: 'polluted' } } }
+      });
+
+      expect(({}).per8625).toBeUndefined();
+      expect(percy.config).toEqual(before);
+    } finally {
+      delete Object.prototype.per8625;
+    }
+  });
+
+  it('does not pollute Object.prototype through other routes using the config helpers (PER-8625)', async () => {
+    // only the automate upload is stubbed, so comparisons still go through upload()
+    let upload = percy.upload.bind(percy);
+    spyOn(percy, 'upload').and.callFake((options, callback, type) => (
+      type === 'automate' ? Promise.resolve() : upload(options, callback, type)
+    ));
+    spyOn(WebdriverUtils, 'captureScreenshot').and.resolveTo({});
+    await percy.start();
+
+    let unsafe = { constructor: { prototype: { per8625: 'polluted' } } };
+    let requests = [
+      // a top-level constructor key is renamed by normalizeOptions, so nest it
+      ['/percy/snapshot', {
+        name: 'test', url: 'http://localhost:8000', domSnapshot: '<p></p>', discovery: unsafe
+      }],
+      // the pair under tag also reaches the redirect link builder
+      ['/percy/comparison', { name: 'test', tag: { name: 'tag', ...unsafe }, ...unsafe }],
+      ['/percy/automateScreenshot', { name: 'test', options: unsafe }]
+    ];
+
+    for (let [path, body] of requests) {
+      try {
+        // only the side effect matters here, not whether the request succeeds
+        await request(path, { method: 'POST', body }).catch(() => {});
+        expect(({}).per8625).withContext(path).toBeUndefined();
+      } finally {
+        delete Object.prototype.per8625;
+      }
+    }
+  });
+
   it('does not warn when /config POST contains launchOptions without blocked keys', async () => {
     await percy.start();
 

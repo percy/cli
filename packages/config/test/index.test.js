@@ -1665,6 +1665,128 @@ describe('PercyConfig', () => {
     });
   });
 
+  describe('prototype pollution (PER-8625)', () => {
+    const marker = 'per8625';
+
+    // request bodies are parsed from JSON, which creates literal __proto__ keys
+    const parse = json => JSON.parse(json);
+
+    afterEach(() => {
+      delete Object.prototype[marker];
+      delete Object.prototype.toString[marker];
+      delete Object.prototype.hasOwnProperty[marker];
+    });
+
+    function expectNoPollution() {
+      expect(({})[marker]).toBeUndefined();
+      expect(Object.prototype.toString[marker]).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty[marker]).toBeUndefined();
+    }
+
+    it('ignores a constructor.prototype pair', () => {
+      expect(PercyConfig.normalize(parse(
+        '{"constructor":{"prototype":{"per8625":"x"}},"foo":"bar"}'
+      ))).toEqual({ foo: 'bar' });
+      expectNoPollution();
+    });
+
+    it('ignores the pair nested below a known option', () => {
+      expect(PercyConfig.normalize(parse(
+        '{"discovery":{"constructor":{"prototype":{"per8625":"x"}}},"foo":"bar"}'
+      ))).toEqual({ foo: 'bar' });
+      expectNoPollution();
+    });
+
+    it('ignores case and separator forms of unsafe keys', () => {
+      for (let key of ['Constructor', 'CONSTRUCTOR', '__constructor__']) {
+        PercyConfig.normalize({ [key]: { PROTOTYPE: { [marker]: 'x' } } });
+        expectNoPollution();
+      }
+    });
+
+    it('ignores a literal __proto__ key where key normalization is off', () => {
+      PercyConfig.addSchema({
+        headers: { type: 'object', normalize: false }
+      });
+
+      let result = PercyConfig.normalize(parse(
+        '{"headers":{"__proto__":{"per8625":"x"},"X-Foo":"bar"}}'
+      ), '/config');
+
+      expect(result).toEqual({ headers: { 'X-Foo': 'bar' } });
+      expect(Object.getPrototypeOf(result.headers)).toBe(Object.prototype);
+      expectNoPollution();
+    });
+
+    it('does not delete shared properties for a null leaf', () => {
+      Object.prototype[marker] = 'keep';
+
+      PercyConfig.merge([{ foo: 'bar' }, parse('{"constructor":{"prototype":{"per8625":null}}}')]);
+
+      expect(({})[marker]).toEqual('keep');
+    });
+
+    it('does not write onto inherited methods', () => {
+      let result = PercyConfig.normalize({
+        toString: { [marker]: 'x' },
+        hasOwnProperty: { [marker]: 'x' }
+      });
+
+      expectNoPollution();
+      // they are created as ordinary own properties instead
+      // compared by key, since an object shadowing these methods upsets matchers
+      expect(Object.keys(result)).toEqual(['toString', 'hasOwnProperty']);
+      expect(result.toString[marker]).toEqual('x');
+      expect(result.hasOwnProperty[marker]).toEqual('x');
+    });
+
+    it('does not set unsafe or inherited paths', async () => {
+      let { set } = await import('@percy/config/utils');
+      let object = {};
+
+      for (let path of [
+        `constructor.prototype.${marker}`,
+        `__proto__.${marker}`,
+        `foo.constructor.prototype.${marker}`
+      ]) {
+        expect(set(object, path, 'x')).toBe(object);
+        expectNoPollution();
+      }
+
+      expect(object).toEqual({});
+
+      set(object, `toString.${marker}`, 'x');
+      expectNoPollution();
+    });
+
+    it('does not delete or move inherited properties', async () => {
+      let { del, map } = await import('@percy/config/utils');
+      Object.prototype[marker] = 'keep';
+
+      del({}, `constructor.prototype.${marker}`, `__proto__.${marker}`);
+      expect(({})[marker]).toEqual('keep');
+
+      map({}, `constructor.prototype.${marker}`, 'moved');
+      expect(({})[marker]).toEqual('keep');
+    });
+
+    it('warns once per merge without logging the keys', () => {
+      PercyConfig.normalize(parse('{"constructor":{"a":1},"foo":{"prototype":{"b":2}}}'));
+
+      expect(logger.stderr).toEqual([
+        '[percy] Ignored 2 unsafe config keys'
+      ]);
+    });
+
+    it('still merges ordinary nested keys', () => {
+      expect(PercyConfig.merge([
+        { a: { b: 1 }, list: [1] },
+        { a: { c: { d: 2 } }, list: [2] }
+      ])).toEqual({ a: { b: 1, c: { d: 2 } }, list: [1, 2] });
+      expect(logger.stderr).toEqual([]);
+    });
+  });
+
   describe('.stringify()', () => {
     it('formats the default config', () => {
       expect(PercyConfig.stringify('json')).toBe([
