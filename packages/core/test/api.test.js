@@ -2933,7 +2933,12 @@ describe('API Server', () => {
       await snapshot({
         name: 'own-dom',
         url: PAGE_URL,
-        domSnapshot: { html: '<link rel="stylesheet" href="/style.css">', cookies: 'a=own-cookie' }
+        // the provided DOM is served without a content type, so it has to start with <html> for
+        // the browser to read it as HTML and request the stylesheet
+        domSnapshot: {
+          html: '<html><head><link rel="stylesheet" href="/style.css"></head></html>',
+          cookies: 'a=own-cookie'
+        }
       });
 
       expect(requestsTo('/style.css')[0].headers.cookie).toContain('a=own-cookie');
