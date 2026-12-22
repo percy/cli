@@ -85,6 +85,141 @@ describe('SDK Utils', () => {
     });
   });
 
+  describe('remote server address warning', () => {
+    let { percy, request, logger, isPercyEnabled, fetchPercyDOM } = utils;
+    let warning = host => `[percy] PERCY_SERVER_ADDRESS points to ${host}, which is not this machine. ` +
+      'Percy will run a script from that host in the browser under test and send it ' +
+      'page content and cookies. Make sure you trust it.';
+    let warnings = () => helpers.logger.stderr.filter(m => m.includes('is not this machine'));
+    let warnedAtFetch;
+
+    beforeEach(() => {
+      warnedAtFetch = [];
+
+      spyOn(request, 'fetch').and.callFake(() => {
+        warnedAtFetch.push(warnings().length);
+        return Promise.resolve({ status: 200, statusText: 'OK', headers: {}, body: '' });
+      });
+    });
+
+    it('warns once before contacting a server address that is not loopback (PER-8731)', async () => {
+      process.env.PERCY_SERVER_ADDRESS = 'http://percy-remote.example:5338';
+
+      await isPercyEnabled();
+      await fetchPercyDOM();
+
+      expect(warnings()).toEqual([warning('percy-remote.example:5338')]);
+      expect(warnedAtFetch).toEqual([1, 1]);
+      expect(request.fetch.calls.allArgs().map(args => args[0])).toEqual([
+        'http://percy-remote.example:5338/percy/healthcheck',
+        'http://percy-remote.example:5338/percy/dom.js'
+      ]);
+    });
+
+    it('does not warn for local, unset, or unusable addresses', async () => {
+      let addresses = [
+        '',
+        'http://localhost:5338',
+        'http://LOCALHOST:5338',
+        'http://localhost.:5338',
+        'http://percy.localhost:5338',
+        'http://percy.localhost.:5338',
+        'http://127.0.0.1:5338',
+        'https://127.1.2.3:5338',
+        'http://2130706433:5338',
+        'http://[::1]:5338',
+        'http://[::ffff:127.0.0.1]:5338',
+        'http://0.0.0.0:5338',
+        'http://[::]:5338',
+        'undefined',
+        'localhost:5338',
+        'ftp://ftp-remote.example'
+      ];
+
+      for (let address of addresses) {
+        process.env.PERCY_SERVER_ADDRESS = address;
+        await request('/percy/idle');
+      }
+
+      expect(warnings()).toEqual([]);
+      expect(request.fetch).toHaveBeenCalledTimes(addresses.length);
+    });
+
+    it('warns for every form of remote address', async () => {
+      let forms = [
+        ['http://localhost@userinfo-remote.example:5338', 'userinfo-remote.example:5338'],
+        ['http://localhost.evil.example', 'localhost.evil.example'],
+        ['http://127.0.0.1.evil.example', '127.0.0.1.evil.example'],
+        ['http://MiXeD-Remote.EXAMPLE.:5338', 'mixed-remote.example.:5338'],
+        ['http://3232235777', '192.168.1.1'],
+        ['http://012.0.0.1', '10.0.0.1'],
+        ['http://0xac100001', '172.16.0.1'],
+        ['http://[2001:db8::1]:5338', '[2001:db8::1]:5338'],
+        ['http://[::ffff:10.0.0.2]', '[::ffff:a00:2]'],
+        ['http://169.254.169.254', '169.254.169.254'],
+        ['http://[fe80::1]', '[fe80::1]'],
+        ['https://https-remote.example', 'https-remote.example']
+      ];
+
+      for (let [address] of forms) {
+        process.env.PERCY_SERVER_ADDRESS = address;
+        await request('/percy/idle');
+      }
+
+      expect(warnings()).toEqual(forms.map(([, host]) => warning(host)));
+    });
+
+    it('warns for an address set through percy.address and again for a new host', async () => {
+      percy.address = 'http://setter-remote.example';
+      await request.post('/percy/snapshot', {});
+      await request('/percy/healthcheck');
+
+      percy.address = 'http://second-remote.example';
+      await request.post('/percy/comparison', {});
+
+      expect(warnings()).toEqual([
+        warning('setter-remote.example'),
+        warning('second-remote.example')
+      ]);
+    });
+
+    it('does not print credentials from the address', async () => {
+      process.env.PERCY_SERVER_ADDRESS = 'http://someuser:somepass@credentials-remote.example';
+      await request('/percy/idle');
+
+      expect(warnings()).toEqual([warning('credentials-remote.example')]);
+      expect(helpers.logger.stderr.join('\n')).not.toMatch(/someuser|somepass/);
+    });
+
+    it('does not warn for an absolute request URL', async () => {
+      await request('http://absolute-remote.example/percy/idle');
+
+      expect(warnings()).toEqual([]);
+    });
+
+    it('does not send the warning to the remote host in debug mode', async () => {
+      await helpers.setupTest({ logger: false });
+      logger.loglevel('debug');
+
+      let output = [];
+      let capture = msg => { output.push(msg); };
+
+      if (process.env.__PERCY_BROWSERIFIED__) {
+        spyOn(console, 'warn').and.callFake(capture);
+      } else {
+        spyOn(process.stderr, 'write').and.callFake(capture);
+      }
+
+      request.fetch.calls.reset();
+      process.env.PERCY_SERVER_ADDRESS = 'http://debug-remote.example';
+      await request('/percy/idle');
+
+      expect(output.join('')).toContain('PERCY_SERVER_ADDRESS points to debug-remote.example');
+      expect(request.fetch.calls.allArgs().map(args => args[0]))
+        .toEqual(['http://debug-remote.example/percy/idle']);
+    });
+  });
+
   describe('isPercyEnabled()', () => {
     let { isPercyEnabled } = utils;
 
