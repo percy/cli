@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import os from 'os';
 import path from 'path';
 import PercyConfig from '@percy/config';
@@ -78,6 +79,115 @@ describe('API Server', () => {
         url: 'https://percy.io/test/test/123'
       },
       type: percy.client.tokenType()
+    });
+  });
+
+  describe('healthcheck server identity', () => {
+    const token = 'test-server-token-0123456789abcdef';
+    const nonce = '00112233445566778899aabbccddeeff';
+    const proofFor = value => createHmac('sha256', Buffer.from(token, 'utf8'))
+      .update(Buffer.from(value, 'ascii'))
+      .digest('hex');
+
+    function healthcheck(value) {
+      let headers = value === undefined ? {} : { 'x-percy-nonce': value };
+      return request('/percy/healthcheck', { headers }, true);
+    }
+
+    function identityEvents(spy) {
+      return spy.calls.allArgs().filter(([, body]) => body.message === 'server_identity_summary');
+    }
+
+    it('answers a healthcheck nonce with a keyed proof', async () => {
+      percy.serverToken = token;
+      await percy.start();
+
+      for (let value of [nonce, nonce.toUpperCase(), 'a'.repeat(128)]) {
+        let [, res] = await healthcheck(value);
+        expect(res.headers['x-percy-proof']).toMatch(/^[0-9a-f]{64}$/);
+        expect(res.headers['x-percy-proof']).toEqual(proofFor(value));
+      }
+    });
+
+    it('serves healthchecks without a nonce exactly as before', async () => {
+      await percy.start();
+      let [before] = await healthcheck();
+
+      percy.serverToken = token;
+      let [data, res] = await healthcheck();
+
+      expect(res.statusCode).toEqual(200);
+      expect(res.headers['x-percy-proof']).toBeUndefined();
+      expect(data).toEqual(before);
+    });
+
+    it('sends no proof for a malformed nonce or without a run token', async () => {
+      await percy.start();
+
+      let [, unkeyed] = await healthcheck(nonce);
+      expect(unkeyed.statusCode).toEqual(200);
+      expect(unkeyed.headers['x-percy-proof']).toBeUndefined();
+
+      percy.serverToken = token;
+
+      for (let value of [
+        '',
+        'a'.repeat(31),
+        'a'.repeat(129),
+        'g'.repeat(32),
+        'percy-server-identity-fixed-label',
+        [nonce, nonce]
+      ]) {
+        let [data, res] = await healthcheck(value);
+        expect(data.success).toBeTrue();
+        expect(res.headers['x-percy-proof']).toBeUndefined();
+      }
+    });
+
+    it('keeps the token out of responses and logs', async () => {
+      percy.serverToken = token;
+      await percy.start();
+
+      let [health] = await healthcheck(nonce);
+      let config = await request('/percy/config');
+      await percy.stop();
+
+      expect(JSON.stringify(health)).not.toContain(token);
+      expect(JSON.stringify(config)).not.toContain(token);
+      expect(JSON.stringify(logger.instance.query(() => true))).not.toContain(token);
+    });
+
+    it('sends the healthcheck counts at stop', async () => {
+      let spy = spyOn(percy.client, 'sendBuildEvents').and.resolveTo();
+      await percy.start();
+
+      await healthcheck(nonce);
+      await healthcheck(nonce);
+      await healthcheck('not-a-nonce');
+      await percy.stop();
+      // a second stop must not report the same requests again
+      await percy.stop();
+
+      expect(identityEvents(spy)).toEqual([['123', jasmine.objectContaining({
+        extra: { challenged_healthchecks: 2, unchallenged_healthchecks: 1 }
+      })]]);
+    });
+
+    it('sends no healthcheck counts without a healthcheck', async () => {
+      let spy = spyOn(percy.client, 'sendBuildEvents').and.resolveTo();
+      await percy.start();
+      await percy.stop();
+
+      expect(identityEvents(spy)).toEqual([]);
+    });
+
+    it('does not fail the stop when sending the counts fails', async () => {
+      let spy = spyOn(percy.client, 'sendBuildEvents').and.rejectWith(new Error('network down'));
+      await percy.start();
+      await healthcheck();
+
+      await expectAsync(percy.stop()).toBeResolved();
+      expect(identityEvents(spy).length).toEqual(1);
     });
   });
 

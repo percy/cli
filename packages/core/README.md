@@ -83,7 +83,10 @@ await percy.start()
 Starting a `Percy` instance will start a local API server unless `server` is `false`. The server can
 be found at `http://localhost:5338/` or at the provided `port` number.
 
-- GET `/percy/healthcheck` – Responds with information about the running instance
+- GET `/percy/healthcheck` – Responds with information about the running instance. When the
+  instance has a server token (`PERCY_SERVER_TOKEN`), a request with an `x-percy-nonce` header of
+  32 to 128 hex characters is answered with an `x-percy-proof` header: the hex HMAC-SHA256 of the
+  nonce exactly as sent, keyed with the token string (not hex-decoded)
 - GET `/percy/dom.js` – Responds with the [`@percy/dom`](./packages/dom) library
 - GET `/percy/idle` - Responds when the running instance is [idle](#idle)
 - POST `/percy/snapshot` – Calls [`#snapshot()`](#snapshotoptions) with provided snapshot options
