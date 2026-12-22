@@ -1774,7 +1774,7 @@ describe('PercyConfig', () => {
       PercyConfig.normalize(parse('{"constructor":{"a":1},"foo":{"prototype":{"b":2}}}'));
 
       expect(logger.stderr).toEqual([
-        '[percy:config] Ignored 2 unsafe config keys'
+        '[percy] Ignored 2 unsafe config keys'
       ]);
     });
 
