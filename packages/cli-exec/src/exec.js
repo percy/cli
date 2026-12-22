@@ -1,5 +1,5 @@
 import os from 'os';
-import { randomBytes } from 'crypto';
+import { createHmac, randomBytes } from 'crypto';
 import command from '@percy/cli-command';
 import logger from '@percy/logger';
 import start from './start.js';
@@ -12,6 +12,51 @@ import { findBaselineProvider, maybeSeedBaseline } from './baseline.js';
 
 // nothing listens on this privileged port, so SDKs take their "Percy is not running" path
 const UNREACHABLE_ADDRESS = 'http://localhost:1';
+
+// the format `percy exec:start` accepts for PERCY_SERVER_TOKEN
+const SERVER_TOKEN_PATTERN = /^[\x21-\x7e]{32,}$/;
+
+// Asks the server already listening at `address` for its healthcheck. With a token, the server
+// must prove it holds that token (an HMAC of a fresh nonce) to be used. Without one, a server
+// that answers as a Percy server is used, as before this check existed, with a warning.
+// Resolves to { verified } for a server to use, or null.
+async function checkExistingServer(address, token, log) {
+  let { default: http } = await import('http');
+  let nonce = randomBytes(32).toString('hex');
+
+  let res = await new Promise(resolve => {
+    let req = http.get(new URL('/percy/healthcheck', address), {
+      headers: { 'X-Percy-Nonce': nonce },
+      timeout: 5000
+    }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+
+  let percyServer = res?.status === 200 && !!res.headers['x-percy-core-version'] &&
+    (() => { try { return JSON.parse(res.body).success === true; } catch { return false; } })();
+  if (!percyServer) return null;
+
+  if (token) {
+    let proof = createHmac('sha256', token).update(nonce).digest('hex');
+    if (res.headers['x-percy-proof'] === proof) {
+      log.info(`Using the Percy server already running at ${address}`);
+      return { verified: true };
+    }
+
+    log.warn(`The server at ${address} did not prove it holds PERCY_SERVER_TOKEN, so it is not used`);
+    return null;
+  }
+
+  log.warn(`Using the Percy server already running at ${address}. It could not be verified: ` +
+    'to verify it, set the same PERCY_SERVER_TOKEN for `percy exec:start` and this command');
+  return { verified: false };
+}
 
 export const exec = command('exec', {
   description: 'Start and stop Percy around a supplied command',
@@ -70,6 +115,9 @@ export const exec = command('exec', {
     exit(127, `Command not found "${command}"`, false);
   }
 
+  // a token from an enclosing `percy exec` or one given to `percy exec:start`, held by any server
+  // already running for this run
+  let inheritedToken = SERVER_TOKEN_PATTERN.test(env.PERCY_SERVER_TOKEN ?? '') ? env.PERCY_SERVER_TOKEN : null;
   // a secret for this run only, which lets SDKs verify that the server they reach is ours
   let serverToken = randomBytes(32).toString('hex');
 
@@ -117,15 +165,25 @@ export const exec = command('exec', {
   }
 
   // provide SDKs with useful env vars
+  let existing = percy && percy.readyState !== 1 &&
+    await checkExistingServer(percy.address(), inheritedToken, log);
+
   if (percy?.readyState === 1) {
     env.PERCY_SERVER_ADDRESS = percy.address();
+    env.PERCY_SERVER_TOKEN = serverToken;
+  } else if (existing) {
+    // another Percy server for this run already holds the port, such as one from `percy exec:start`
+    // or an enclosing `percy exec`: send SDKs to it, as before, with the token it holds, if any
+    env.PERCY_SERVER_ADDRESS = percy.address();
+    if (existing.verified) env.PERCY_SERVER_TOKEN = inheritedToken;
+    else delete env.PERCY_SERVER_TOKEN;
   } else {
-    // we do not own the port, so never send SDKs to it (some only read PERCY_CLI_API)
+    // no server of ours holds the port, so never send SDKs to it (some only read PERCY_CLI_API)
     env.PERCY_SERVER_ADDRESS = UNREACHABLE_ADDRESS;
     env.PERCY_CLI_API ||= UNREACHABLE_ADDRESS;
+    env.PERCY_SERVER_TOKEN = serverToken;
   }
 
-  env.PERCY_SERVER_TOKEN = serverToken;
   env.PERCY_BUILD_ID = percy?.build?.id;
   env.PERCY_BUILD_URL = percy?.build?.url;
   env.PERCY_LOGLEVEL = log.loglevel();

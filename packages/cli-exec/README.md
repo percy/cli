@@ -129,10 +129,19 @@ for both the `exec:start` process and your tests.
 
 ## When Percy cannot start
 
-If Percy is disabled or fails to start, for example because another process holds the port, the
-command still runs, but `percy exec` sets `PERCY_SERVER_ADDRESS` to `http://localhost:1` so that
-SDKs do not talk to whatever is on the port. `PERCY_CLI_API` is set to the same address unless
-you have set it yourself.
+If Percy fails to start because the port is already taken, `percy exec` checks the server on that
+port:
 
-This also applies to a second `percy exec` run on the same host and port: give each concurrent
-run its own `--port`, and set `PERCY_CLI_API` to match it if your SDK reads that variable.
+- With a `PERCY_SERVER_TOKEN` already set (by an enclosing `percy exec`, or the token you gave
+  `percy exec:start`), the server must prove it holds that token. If it does, your tests use it;
+  if not, they are pointed at no server.
+- Without a token, a server that answers as a Percy server is used, as before, with a warning.
+  This keeps `percy exec:start` followed by `percy exec` working. Set the same
+  `PERCY_SERVER_TOKEN` for both to have the server verified.
+
+Otherwise, or when Percy is disabled or fails to start for another reason, the command still runs,
+but `percy exec` sets `PERCY_SERVER_ADDRESS` to `http://localhost:1` so that SDKs do not talk to
+whatever is on the port. `PERCY_CLI_API` is set to the same address unless you have set it yourself.
+
+To run two independent `percy exec` builds on one host at once, give each its own `--port`, and
+set `PERCY_CLI_API` to match it if your SDK reads that variable.

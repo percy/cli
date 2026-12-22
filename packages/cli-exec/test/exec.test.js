@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { createHmac } from 'crypto';
 import path from 'path';
 import { logger, api, setupTest, createTestServer } from '@percy/cli-command/test/helpers';
 import exec from '@percy/cli-exec';
@@ -476,15 +477,22 @@ describe('percy exec', () => {
     const noop = ['--', 'node', '--eval', ''];
     let holder;
 
-    // answers like a CLI server would, to stand in for a process that took the port
-    function holdPort(port) {
+    // answers like a CLI server would, to stand in for a process that took the port; with a
+    // token it also proves it holds that token, as a CLI server started with it does
+    function holdPort(port, { token, percyLike = true } = {}) {
       return createTestServer({
-        default: () => [200, {
-          'Content-Type': 'application/json',
-          'X-Percy-Core-Version': '1.0.0'
-        }, { success: true }]
+        default: req => {
+          let headers = { 'Content-Type': 'application/json' };
+          if (percyLike) headers['X-Percy-Core-Version'] = '1.0.0';
+          let nonce = req.headers['x-percy-nonce'];
+          if (token && nonce) headers['X-Percy-Proof'] = createHmac('sha256', token).update(nonce).digest('hex');
+          return [200, headers, { success: percyLike }];
+        }
       }, port);
     }
+
+    // the requests the command made, leaving out the one exec makes to check the server
+    const commandRequests = () => holder.requests.filter(([, headers]) => !headers['x-percy-nonce']);
 
     // a child that requests the healthcheck the way SDKs resolve its address
     function healthcheckScript(port) {
@@ -515,8 +523,8 @@ describe('percy exec', () => {
       holder = null;
     });
 
-    it('points the command at no server when another process holds the port (PER-8888)', async () => {
-      holder = await holdPort(5338);
+    it('points the command at no server when a process that is not Percy holds the port (PER-8888)', async () => {
+      holder = await holdPort(5338, { percyLike: false });
 
       await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
 
@@ -526,17 +534,52 @@ describe('percy exec', () => {
       expect(logger.stdout).toEqual(jasmine.arrayContaining([
         jasmine.stringContaining('exited with status: 0')
       ]));
-      expect(holder.requests).toEqual([]);
+      expect(commandRequests()).toEqual([]);
       expectUnreachable();
     });
 
-    it('points the command at no server when another process holds a custom port', async () => {
+    it('points the command at no server when the server holding the port cannot prove the token', async () => {
+      let inherited = 'inherited-token-'.repeat(3);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+      holder = await holdPort(5338, { token: 'another-token-'.repeat(3) });
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] The server at http://localhost:5338 did not prove it holds PERCY_SERVER_TOKEN, so it is not used'
+      ]));
+      expect(commandRequests()).toEqual([]);
+      expectUnreachable();
+      expect(JSON.stringify(logger.instance.query(() => true))).not.toContain(inherited);
+    });
+
+    it('uses the server of an enclosing percy exec, verified by its token', async () => {
+      let inherited = 'a'.repeat(64);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+      holder = await holdPort(5338, { token: inherited });
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        '[percy] Using the Percy server already running at http://localhost:5338'
+      ]));
+      expect(commandRequests().length).toEqual(2);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
+      expect(process.env.PERCY_SERVER_TOKEN).toEqual(inherited);
+    });
+
+    it('uses a Percy server started without a token, as before, with a warning', async () => {
       holder = await holdPort(4567);
 
       await exec(['--port=4567', '--', 'node', '--eval', healthcheckScript(4567)]);
 
-      expect(holder.requests).toEqual([]);
-      expectUnreachable();
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        jasmine.stringMatching(/Using the Percy server already running at http:\/\/localhost:4567\. It could not be verified/)
+      ]));
+      expect(commandRequests().length).toEqual(2);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:4567');
+      expect(process.env.PERCY_SERVER_TOKEN).toBeUndefined();
     });
 
     it('points the command at no server when start fails after listening', async () => {
