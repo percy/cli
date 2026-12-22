@@ -8,6 +8,12 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # npm Trusted Publishing (OIDC): the job proves it is percy/cli release.yml with a
+    # short-lived GitHub OIDC token, so no NPM_TOKEN is stored. Every @percy/* package
+    # published here needs a trusted publisher on npm: percy / cli / release.yml.
+    permissions:
+      contents: read
+      id-token: write
     steps:
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
     - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -16,8 +22,31 @@ jobs:
         registry-url: 'https://registry.npmjs.org'
     - run: yarn
     - run: yarn build
-    - name: lerna publish
-      run: yarn lerna publish from-package --yes
-      env:
-        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    # Trusted Publishing needs npm >= 11.5.1; don't rely on the version bundled with Node
+    - name: Update npm
+      run: |
+        npm install -g npm@^11.5.1
+        npm --version
+    # lerna 6 can't publish with OIDC (lerna >= 9 can, but v7 drops useWorkspaces), so lerna
+    # only gives the dependency order and npm publishes. Like `lerna publish from-package`,
+    # versions already on npm are skipped, so a failed release can simply be re-run.
+    - name: Publish packages
+      run: |
+        VERSION="$(node -p "require('./lerna.json').version")"
+        TAG=latest
+        if [[ "$VERSION" == *-* ]]; then
+          TAG="${VERSION#*-}"; TAG="${TAG%%.*}"
+          # npm rejects semver-like tags (1.0.0-0 -> "0"); a prerelease never takes latest
+          if [[ ! "$TAG" =~ ^[a-z][a-z0-9-]*$ || "$TAG" == latest ]]; then TAG=beta; fi
+        fi
+        echo "Publishing $VERSION with dist-tag $TAG"
 
+        yarn --silent lerna list --toposort --json --loglevel silent > "$RUNNER_TEMP/packages.json"
+        while read -r name version dir; do
+          if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+            echo "skip $name@$version (already on npm)"
+            continue
+          fi
+          # Authenticates via OIDC (Trusted Publishing); provenance is attached automatically
+          (cd "$dir" && npm publish --tag "$TAG")
+        done < <(node -e 'for (const p of require(process.argv[1])) console.log(p.name, p.version, p.location)' "$RUNNER_TEMP/packages.json")
