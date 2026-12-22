@@ -151,7 +151,10 @@ describe('percy exec:start', () => {
     async function healthcheckProof() {
       let url = 'http://localhost:5338/percy/healthcheck';
       let options = { headers: { 'x-percy-nonce': nonce }, noProxy: true };
-      return request(url, options, (_, res) => res.headers['x-percy-proof']);
+      // `request` resolves with the body when the callback returns nothing, so
+      // return all of the headers and read the proof from them
+      let headers = await request(url, options, (_, res) => res.headers);
+      return headers['x-percy-proof'];
     }
 
     afterEach(() => {
