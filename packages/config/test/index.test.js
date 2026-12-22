@@ -1719,6 +1719,7 @@ describe('PercyConfig', () => {
     });
 
     it('does not delete shared properties for a null leaf', () => {
+      // eslint-disable-next-line no-extend-native -- planted on purpose, to prove it is left alone
       Object.prototype[marker] = 'keep';
 
       PercyConfig.merge([{ foo: 'bar' }, parse('{"constructor":{"prototype":{"per8625":null}}}')]);
@@ -1761,6 +1762,7 @@ describe('PercyConfig', () => {
 
     it('does not delete or move inherited properties', async () => {
       let { del, map } = await import('@percy/config/utils');
+      // eslint-disable-next-line no-extend-native -- planted on purpose, to prove it is left alone
       Object.prototype[marker] = 'keep';
 
       del({}, `constructor.prototype.${marker}`, `__proto__.${marker}`);
