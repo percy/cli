@@ -263,15 +263,16 @@ export class Network {
   }
 
   // Called when a request requires authentication. Responds to the auth request with any
-  // provided authorization credentials.
+  // provided authorization credentials. Without credentials the challenge is cancelled so that the
+  // request completes with its 401/407 response. `Default` must not be used here: it defers to the
+  // browser's own auth handling, which leaves the request pending forever in recent Chromium versions
+  // and prevents the page load event from ever firing.
   _handleAuthRequired = async (session, event) => {
     let { username, password } = this.authorization ?? {};
     let { requestId } = event;
-    let response = 'Default';
+    let response = 'CancelAuth';
 
-    if (this.#authentications.has(requestId)) {
-      response = 'CancelAuth';
-    } else if (username || password) {
+    if (!this.#authentications.has(requestId) && (username || password)) {
       response = 'ProvideCredentials';
       this.#authentications.add(requestId);
     }
