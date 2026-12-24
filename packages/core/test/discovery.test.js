@@ -2627,6 +2627,30 @@ describe('Discovery', () => {
       ]));
     });
 
+    it('does not hang or capture when challenged without auth credentials', async () => {
+      await percy.snapshot({
+        name: 'auth snapshot',
+        url: 'http://localhost:8000/auth',
+        domSnapshot: authDOM
+      });
+
+      await percy.idle();
+
+      let resource = url => jasmine.objectContaining({
+        attributes: jasmine.objectContaining({ 'resource-url': url })
+      });
+
+      expect(captured[0]).toEqual(jasmine.arrayContaining([
+        resource('http://localhost:8000/auth')
+      ]));
+      expect(captured[0]).not.toEqual(jasmine.arrayContaining([
+        resource('http://localhost:8000/auth/img.gif')
+      ]));
+      expect(logger.stderr).not.toContain(
+        jasmine.stringMatching('Timed out waiting for the page load event')
+      );
+    });
+
     it('does not capture with invalid auth credentials', async () => {
       await percy.snapshot({
         name: 'auth snapshot',
