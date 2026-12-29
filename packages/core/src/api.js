@@ -118,6 +118,18 @@ function proveServerIdentity(percy, req, res) {
   }
 }
 
+// Label that starts the signed dom.js message. It holds characters a healthcheck nonce cannot, so
+// a healthcheck proof can never stand in for a dom.js proof.
+const DOM_PROOF_LABEL = 'percy-dom-js';
+
+// The proof for a dom.js response: the hex HMAC-SHA256, keyed with the token string, of the label,
+// a newline, the nonce, a newline, then the response body bytes. It binds the script an SDK runs in
+// the page to this server, not only the healthcheck before it.
+function proveDomScript(token, nonce, body) {
+  return createHmac('sha256', token)
+    .update(`${DOM_PROOF_LABEL}\n${nonce}\n`).update(body).digest('hex');
+}
+
 // Create a Percy CLI API server instance
 export function createPercyServer(percy, port) {
   let pkg = getPackageJSON(import.meta.url);
@@ -236,8 +248,14 @@ export function createPercyServer(percy, port) {
       success: await percy.idle().then(() => true)
     }))
   // convenient @percy/dom bundle
-    .route('get', '/percy/dom.js', (req, res) => {
-      return res.file(200, PERCY_DOM);
+    .route('get', '/percy/dom.js', async (req, res) => {
+      let nonce = req.headers['x-percy-nonce'];
+      if (!percy.serverToken || !NONCE_PATTERN.test(nonce)) return res.file(200, PERCY_DOM);
+
+      // a challenged request gets the whole bundle with a proof over exactly those bytes
+      let body = await fs.promises.readFile(PERCY_DOM);
+      res.setHeader('X-Percy-Proof', proveDomScript(percy.serverToken, nonce, body));
+      return res.send(200, 'application/javascript; charset=utf-8', body);
     })
   // legacy agent wrapper for @percy/dom
     .route('get', '/percy-agent.js', async (req, res) => {

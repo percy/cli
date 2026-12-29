@@ -87,7 +87,10 @@ be found at `http://localhost:5338/` or at the provided `port` number.
   instance has a server token (`PERCY_SERVER_TOKEN`), a request with an `x-percy-nonce` header of
   32 to 128 hex characters is answered with an `x-percy-proof` header: the hex HMAC-SHA256 of the
   nonce exactly as sent, keyed with the token string (not hex-decoded)
-- GET `/percy/dom.js` – Responds with the [`@percy/dom`](./packages/dom) library
+- GET `/percy/dom.js` – Responds with the [`@percy/dom`](./packages/dom) library. With a server
+  token, a request with a valid `x-percy-nonce` header gets an `x-percy-proof` header that covers
+  the script itself: the hex HMAC-SHA256, keyed with the token string, of `percy-dom-js`, a
+  newline, the nonce, a newline, and then the response body bytes
 - GET `/percy/idle` - Responds when the running instance is [idle](#idle)
 - POST `/percy/snapshot` – Calls [`#snapshot()`](#snapshotoptions) with provided snapshot options
 - POST `/percy/stop` - Remotely [stops](#stopforce) the running `Percy` instance

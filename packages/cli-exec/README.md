@@ -140,8 +140,10 @@ port:
   `PERCY_SERVER_TOKEN` for both to have the server verified.
 
 Otherwise, or when Percy is disabled or fails to start for another reason, the command still runs,
-but `percy exec` sets `PERCY_SERVER_ADDRESS` to `http://localhost:1` so that SDKs do not talk to
-whatever is on the port. `PERCY_CLI_API` is set to the same address unless you have set it yourself.
+but `percy exec` sets `PERCY_SERVER_ADDRESS` to `http://percy-server-unavailable.invalid.:5338` so
+that SDKs do not talk to whatever is on the port. The `.invalid` name never resolves, so no local
+process can answer it, and SDKs report that Percy is not running. `PERCY_CLI_API` is set to the same
+address unless you have set it yourself.
 
 To run two independent `percy exec` builds on one host at once, give each its own `--port`, and
 set `PERCY_CLI_API` to match it if your SDK reads that variable.

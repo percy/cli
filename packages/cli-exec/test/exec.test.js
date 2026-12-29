@@ -473,7 +473,7 @@ describe('percy exec', () => {
   });
 
   describe('server identity', () => {
-    const UNREACHABLE = 'http://localhost:1';
+    const UNREACHABLE = 'http://percy-server-unavailable.invalid.:5338';
     const noop = ['--', 'node', '--eval', ''];
     let holder;
 
@@ -618,6 +618,18 @@ describe('percy exec', () => {
 
       expect(process.env.PERCY_SERVER_ADDRESS).toEqual(UNREACHABLE);
       expect(process.env.PERCY_CLI_API).toEqual('http://localhost:9999');
+    });
+
+    it('does not keep the fallback PERCY_CLI_API of an earlier failed run', async () => {
+      process.env.PERCY_ENABLE = '0';
+      await exec(noop);
+      expect(process.env.PERCY_CLI_API).toEqual(UNREACHABLE);
+
+      delete process.env.PERCY_ENABLE;
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
     });
 
     it('exports the server address and a new token for every run', async () => {

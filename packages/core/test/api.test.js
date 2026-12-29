@@ -181,6 +181,46 @@ describe('API Server', () => {
       expect(identityEvents(spy)).toEqual([]);
     });
 
+    describe('dom.js', () => {
+      const bundle = () => fs.readFileSync(path.resolve('../dom/dist/bundle.js'));
+      const domProofFor = (value, body) => createHmac('sha256', Buffer.from(token, 'utf8'))
+        .update(`percy-dom-js\n${value}\n`).update(body).digest('hex');
+
+      function domJs(value) {
+        let headers = value === undefined ? {} : { 'x-percy-nonce': value };
+        return request('/percy/dom.js', { headers }, true);
+      }
+
+      it('signs the bundle it serves for a nonce', async () => {
+        percy.serverToken = token;
+        await percy.start();
+
+        let [body, res] = await domJs(nonce);
+
+        expect(res.statusCode).toEqual(200);
+        expect(res.headers['content-type']).toEqual('application/javascript; charset=utf-8');
+        expect(body).toEqual(bundle().toString('utf-8'));
+        expect(res.headers['x-percy-proof']).toEqual(domProofFor(nonce, bundle()));
+        // a healthcheck proof for the same nonce must not pass as a dom.js proof
+        expect(res.headers['x-percy-proof']).not.toEqual(proofFor(nonce));
+      });
+
+      it('serves the bundle unsigned without a nonce, with a malformed one, or without a token', async () => {
+        await percy.start();
+
+        let [, unkeyed] = await domJs(nonce);
+        expect(unkeyed.headers['x-percy-proof']).toBeUndefined();
+
+        percy.serverToken = token;
+
+        for (let value of [undefined, 'a'.repeat(31), 'g'.repeat(32)]) {
+          let [body, res] = await domJs(value);
+          expect(body).toEqual(bundle().toString('utf-8'));
+          expect(res.headers['x-percy-proof']).toBeUndefined();
+        }
+      });
+    });
+
     it('does not fail the stop when sending the counts fails', async () => {
       let spy = spyOn(percy.client, 'sendBuildEvents').and.rejectWith(new Error('network down'));
       await percy.start();

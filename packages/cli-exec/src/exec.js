@@ -10,8 +10,13 @@ import { waitForTimeout } from '@percy/client/utils';
 import { yieldTo } from '@percy/cli-command/utils';
 import { findBaselineProvider, maybeSeedBaseline } from './baseline.js';
 
-// nothing listens on this privileged port, so SDKs take their "Percy is not running" path
-const UNREACHABLE_ADDRESS = 'http://localhost:1';
+// Where SDKs are sent when no server of this run can be used. No local process can answer it:
+// `.invalid` is reserved never to resolve (RFC 6761), and the trailing dot stops a DNS search
+// domain being appended. Any port on localhost can be taken by an unprivileged process on macOS,
+// and port 0 is read as "no port" (port 80) by some HTTP clients. SDKs fail the lookup at once and
+// take their "Percy is not running" path. An unset address would not do: SDKs default to
+// localhost:5338, the port this guards.
+const UNREACHABLE_ADDRESS = 'http://percy-server-unavailable.invalid.:5338';
 
 // the format `percy exec:start` accepts for PERCY_SERVER_TOKEN
 const SERVER_TOKEN_PATTERN = /^[\x21-\x7e]{32,}$/;
@@ -167,6 +172,9 @@ export const exec = command('exec', {
   // provide SDKs with useful env vars
   let existing = percy && percy.readyState !== 1 &&
     await checkExistingServer(percy.address(), inheritedToken, log);
+
+  // a fallback an earlier failed run in this process left behind is not the user's own setting
+  if (env.PERCY_CLI_API === UNREACHABLE_ADDRESS) delete env.PERCY_CLI_API;
 
   if (percy?.readyState === 1) {
     env.PERCY_SERVER_ADDRESS = percy.address();
