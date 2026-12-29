@@ -538,6 +538,26 @@ describe('percy exec', () => {
       expectUnreachable();
     });
 
+    it('points the command at no server when the process holding the port sends a body that is not JSON', async () => {
+      holder = await createTestServer({
+        default: () => [200, { 'Content-Type': 'text/plain', 'X-Percy-Core-Version': '1.0.0' }, 'not json']
+      }, 5338);
+
+      await exec(noop);
+
+      expect(commandRequests()).toEqual([]);
+      expectUnreachable();
+    });
+
+    it('points the command at no server when the process holding the port never answers', async () => {
+      holder = await createTestServer({ default: () => new Promise(() => {}) }, 5338);
+
+      await exec(noop);
+
+      expect(holder.requests.length).toEqual(1);
+      expectUnreachable();
+    }, 30000);
+
     it('points the command at no server when the server holding the port cannot prove the token', async () => {
       let inherited = 'inherited-token-'.repeat(3);
       process.env.PERCY_SERVER_TOKEN = inherited;
