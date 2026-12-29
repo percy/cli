@@ -558,6 +558,40 @@ describe('percy exec', () => {
       expectUnreachable();
     }, 30000);
 
+    // a bare server, to answer in ways the test server cannot
+    async function holdPortRaw(handler) {
+      let { default: http } = await import('http');
+      let sockets = new Set();
+      let server = http.createServer(handler);
+      server.on('connection', socket => sockets.add(socket));
+      await new Promise(resolve => server.listen(5338, resolve));
+      return { close: () => new Promise(resolve => { sockets.forEach(s => s.destroy()); server.close(resolve); }) };
+    }
+
+    it('points the command at no server when the process holding the port keeps sending without ending', async () => {
+      let timer;
+      holder = await holdPortRaw((req, res) => {
+        res.writeHead(200, { 'X-Percy-Core-Version': '1.0.0' });
+        timer = setInterval(() => res.write(' '), 1000);
+      });
+
+      await exec(noop);
+      clearInterval(timer);
+
+      expectUnreachable();
+    }, 30000);
+
+    it('points the command at no server when the process holding the port drops the response', async () => {
+      holder = await holdPortRaw((req, res) => {
+        res.writeHead(200, { 'X-Percy-Core-Version': '1.0.0', 'Content-Length': '100' });
+        res.write('{"success":', () => res.destroy());
+      });
+
+      await exec(noop);
+
+      expectUnreachable();
+    }, 30000);
+
     it('points the command at no server when the server holding the port cannot prove the token', async () => {
       let inherited = 'inherited-token-'.repeat(3);
       process.env.PERCY_SERVER_TOKEN = inherited;

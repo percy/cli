@@ -18,6 +18,9 @@ import { findBaselineProvider, maybeSeedBaseline } from './baseline.js';
 // localhost:5338, the port this guards.
 const UNREACHABLE_ADDRESS = 'http://percy-server-unavailable.invalid.:5338';
 
+// how long the check of a server already on the port may take in all
+const EXISTING_SERVER_DEADLINE = 5000;
+
 // the format `percy exec:start` accepts for PERCY_SERVER_TOKEN
 const SERVER_TOKEN_PATTERN = /^[\x21-\x7e]{32,}$/;
 
@@ -29,18 +32,29 @@ async function checkExistingServer(address, token, log) {
   let { default: http } = await import('http');
   let nonce = randomBytes(32).toString('hex');
 
+  // settles once: on the full response, on any error or abort, or at the deadline. The deadline
+  // covers the whole probe, since a socket timeout only measures inactivity and a listener that
+  // keeps sending could hold the command back forever
   let res = await new Promise(resolve => {
-    let req = http.get(new URL('/percy/healthcheck', address), {
-      headers: { 'X-Percy-Nonce': nonce },
-      timeout: 5000
+    let req;
+    let settle = value => {
+      clearTimeout(deadline);
+      req.destroy();
+      resolve(value);
+    };
+    let fail = () => settle(null);
+    let deadline = setTimeout(fail, EXISTING_SERVER_DEADLINE);
+
+    req = http.get(new URL('/percy/healthcheck', address), {
+      headers: { 'X-Percy-Nonce': nonce }
     }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => (body += chunk));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+      res.on('end', () => settle({ status: res.statusCode, headers: res.headers, body }));
+      res.on('aborted', fail).on('error', fail);
     });
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => resolve(null));
+    req.on('error', fail);
   });
 
   let percyServer = res?.status === 200 && !!res.headers['x-percy-core-version'] &&
