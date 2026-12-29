@@ -1,5 +1,8 @@
 import command from '@percy/cli-command';
 
+// at least 32 printable, non-space ASCII characters
+const SERVER_TOKEN_PATTERN = /^[\x21-\x7e]{32,}$/;
+
 export const start = command('start', {
   description: 'Starts a locally running Percy process',
   examples: ['$0 &> percy.log'],
@@ -7,8 +10,20 @@ export const start = command('start', {
     server: true,
     projectType: 'web'
   }
-}, async function*({ percy, log, exit, shutdown }) {
+}, async function*({ env, percy, log, exit, shutdown }) {
   if (!percy) exit(0, 'Percy is disabled');
+
+  // tests run apart from this process, so a token for them to verify the server is supplied to both
+  let serverToken = env.PERCY_SERVER_TOKEN;
+
+  if (serverToken) {
+    if (SERVER_TOKEN_PATTERN.test(serverToken)) {
+      percy.serverToken = serverToken;
+    } else {
+      log.warn('Ignoring PERCY_SERVER_TOKEN: it must be at least 32 printable characters without spaces');
+    }
+  }
+
   let { yieldFor } = await import('@percy/cli-command/utils');
   // Skip this for app because they are triggered as app:exec
   // Remove this once they move to exec command as well

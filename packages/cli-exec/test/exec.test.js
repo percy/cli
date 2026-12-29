@@ -1,6 +1,7 @@
 import fs from 'fs';
+import { createHmac } from 'crypto';
 import path from 'path';
-import { logger, api, setupTest } from '@percy/cli-command/test/helpers';
+import { logger, api, setupTest, createTestServer } from '@percy/cli-command/test/helpers';
 import exec from '@percy/cli-exec';
 describe('percy exec', () => {
   beforeEach(async () => {
@@ -30,6 +31,10 @@ describe('percy exec', () => {
     delete process.env.PERCY_PARTIAL_BUILD;
     delete process.env.PERCY_CLIENT_ERROR_LOGS;
     delete process.env.PERCY_DISABLE_SYSTEM_MONITORING;
+    // exec writes these into its own environment for the command
+    delete process.env.PERCY_SERVER_ADDRESS;
+    delete process.env.PERCY_CLI_API;
+    delete process.env.PERCY_SERVER_TOKEN;
   });
 
   describe('projectType is app', () => {
@@ -465,5 +470,262 @@ describe('percy exec', () => {
       jasmine.stringMatching('\\[percy] Running "node '),
       '[percy] Finalized build #1: https://percy.io/test/test/123'
     ]));
+  });
+
+  describe('server identity', () => {
+    const UNREACHABLE = 'http://percy-server-unavailable.invalid.:5338';
+    const noop = ['--', 'node', '--eval', ''];
+    let holder;
+
+    // answers like a CLI server would, to stand in for a process that took the port; with a
+    // token it also proves it holds that token, as a CLI server started with it does
+    function holdPort(port, { token, percyLike = true } = {}) {
+      return createTestServer({
+        default: req => {
+          let headers = { 'Content-Type': 'application/json' };
+          if (percyLike) headers['X-Percy-Core-Version'] = '1.0.0';
+          let nonce = req.headers['x-percy-nonce'];
+          if (token && nonce) headers['X-Percy-Proof'] = createHmac('sha256', token).update(nonce).digest('hex');
+          return [200, headers, { success: percyLike }];
+        }
+      }, port);
+    }
+
+    // the requests the command made, leaving out the one exec makes to check the server
+    const commandRequests = () => holder.requests.filter(([, headers]) => !headers['x-percy-nonce']);
+
+    // a child that requests the healthcheck the way SDKs resolve its address
+    function healthcheckScript(port) {
+      return [
+        'const http = require("http");',
+        'const get = base => new Promise(done => {',
+        '  http.get(new URL("/percy/healthcheck", base), res => res.resume().on("end", done))',
+        '    .on("error", done);',
+        '});',
+        'get(process.env.PERCY_SERVER_ADDRESS)',
+        `  .then(() => get(process.env.PERCY_CLI_API || "http://localhost:${port}"));`
+      ].join('');
+    }
+
+    function expectUnreachable() {
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_CLI_API).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_SERVER_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+    }
+
+    beforeEach(() => {
+      delete process.env.PERCY_CLI_API;
+      delete process.env.PERCY_SERVER_TOKEN;
+    });
+
+    afterEach(async () => {
+      await holder?.close();
+      holder = null;
+    });
+
+    it('points the command at no server when a process that is not Percy holds the port (PER-8888)', async () => {
+      holder = await holdPort(5338, { percyLike: false });
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] Skipping visual tests'
+      ]));
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        jasmine.stringContaining('exited with status: 0')
+      ]));
+      expect(commandRequests()).toEqual([]);
+      expectUnreachable();
+    });
+
+    it('points the command at no server when the process holding the port sends a body that is not JSON', async () => {
+      holder = await createTestServer({
+        default: () => [200, { 'Content-Type': 'text/plain', 'X-Percy-Core-Version': '1.0.0' }, 'not json']
+      }, 5338);
+
+      await exec(noop);
+
+      expect(commandRequests()).toEqual([]);
+      expectUnreachable();
+    });
+
+    it('points the command at no server when the process holding the port never answers', async () => {
+      holder = await createTestServer({ default: () => new Promise(() => {}) }, 5338);
+
+      await exec(noop);
+
+      expect(holder.requests.length).toEqual(1);
+      expectUnreachable();
+    }, 30000);
+
+    // a bare server, to answer in ways the test server cannot
+    async function holdPortRaw(handler) {
+      let { default: http } = await import('http');
+      let sockets = new Set();
+      let server = http.createServer(handler);
+      server.on('connection', socket => sockets.add(socket));
+      await new Promise(resolve => server.listen(5338, resolve));
+      return { close: () => new Promise(resolve => { sockets.forEach(s => s.destroy()); server.close(resolve); }) };
+    }
+
+    it('points the command at no server when the process holding the port keeps sending without ending', async () => {
+      let timer;
+      holder = await holdPortRaw((req, res) => {
+        res.writeHead(200, { 'X-Percy-Core-Version': '1.0.0' });
+        timer = setInterval(() => res.write(' '), 1000);
+      });
+
+      await exec(noop);
+      clearInterval(timer);
+
+      expectUnreachable();
+    }, 30000);
+
+    it('points the command at no server when the process holding the port drops the response', async () => {
+      holder = await holdPortRaw((req, res) => {
+        res.writeHead(200, { 'X-Percy-Core-Version': '1.0.0', 'Content-Length': '100' });
+        res.write('{"success":', () => res.destroy());
+      });
+
+      await exec(noop);
+
+      expectUnreachable();
+    }, 30000);
+
+    it('points the command at no server when the server holding the port cannot prove the token', async () => {
+      let inherited = 'inherited-token-'.repeat(3);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+      holder = await holdPort(5338, { token: 'another-token-'.repeat(3) });
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] The server at http://localhost:5338 did not prove it holds PERCY_SERVER_TOKEN, so it is not used'
+      ]));
+      expect(commandRequests()).toEqual([]);
+      expectUnreachable();
+      expect(JSON.stringify(logger.instance.query(() => true))).not.toContain(inherited);
+    });
+
+    it('uses the server of an enclosing percy exec, verified by its token', async () => {
+      let inherited = 'a'.repeat(64);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+      holder = await holdPort(5338, { token: inherited });
+
+      await exec(['--', 'node', '--eval', healthcheckScript(5338)]);
+
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        '[percy] Using the Percy server already running at http://localhost:5338'
+      ]));
+      expect(commandRequests().length).toEqual(2);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
+      expect(process.env.PERCY_SERVER_TOKEN).toEqual(inherited);
+    });
+
+    it('uses a Percy server started without a token, as before, with a warning', async () => {
+      holder = await holdPort(4567);
+
+      await exec(['--port=4567', '--', 'node', '--eval', healthcheckScript(4567)]);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        jasmine.stringMatching(/Using the Percy server already running at http:\/\/localhost:4567\. It could not be verified/)
+      ]));
+      expect(commandRequests().length).toEqual(2);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:4567');
+      expect(process.env.PERCY_SERVER_TOKEN).toBeUndefined();
+    });
+
+    it('points the command at no server when start fails after listening', async () => {
+      let { default: Percy } = await import('@percy/core');
+      spyOn(Percy.prototype, 'renderingTypeProject').and.throwError('failed after listening');
+
+      await exec(noop);
+
+      expect(logger.stderr).toEqual(jasmine.arrayContaining([
+        '[percy] Skipping visual tests'
+      ]));
+      expectUnreachable();
+    });
+
+    it('points the command at no server when start fails before listening', async () => {
+      delete process.env.PERCY_TOKEN;
+
+      await exec(noop);
+
+      expectUnreachable();
+    });
+
+    it('points the command at no server when percy is disabled', async () => {
+      process.env.PERCY_ENABLE = '0';
+
+      await exec(noop);
+
+      expectUnreachable();
+    });
+
+    it('preserves a user-set PERCY_CLI_API when start fails', async () => {
+      process.env.PERCY_CLI_API = 'http://localhost:9999';
+      delete process.env.PERCY_TOKEN;
+
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual(UNREACHABLE);
+      expect(process.env.PERCY_CLI_API).toEqual('http://localhost:9999');
+    });
+
+    it('does not keep the fallback PERCY_CLI_API of an earlier failed run', async () => {
+      process.env.PERCY_ENABLE = '0';
+      await exec(noop);
+      expect(process.env.PERCY_CLI_API).toEqual(UNREACHABLE);
+
+      delete process.env.PERCY_ENABLE;
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
+    });
+
+    it('exports the server address and a new token for every run', async () => {
+      let inherited = 'inherited-'.repeat(4);
+      process.env.PERCY_SERVER_TOKEN = inherited;
+
+      await exec(noop);
+
+      let first = process.env.PERCY_SERVER_TOKEN;
+      expect(first).toMatch(/^[0-9a-f]{64}$/);
+      expect(process.env.PERCY_SERVER_ADDRESS).toEqual('http://localhost:5338');
+      expect(process.env.PERCY_CLI_API).toBeUndefined();
+
+      await exec(noop);
+
+      expect(process.env.PERCY_SERVER_TOKEN).toMatch(/^[0-9a-f]{64}$/);
+      expect(process.env.PERCY_SERVER_TOKEN).not.toEqual(first);
+
+      let logs = JSON.stringify(logger.instance.query(() => true));
+      expect(logs).not.toContain(first);
+      expect(logs).not.toContain(process.env.PERCY_SERVER_TOKEN);
+      expect(logs).not.toContain(inherited);
+    }, 60000);
+
+    it('lets the command verify the server with the token', async () => {
+      await exec(['--', 'node', '--eval', [
+        'const http = require("http");',
+        'const { createHmac, randomBytes } = require("crypto");',
+        'const nonce = randomBytes(32).toString("hex");',
+        'const url = new URL("/percy/healthcheck", process.env.PERCY_SERVER_ADDRESS);',
+        'process.exitCode = 3;',
+        'http.get(url, { headers: { "x-percy-nonce": nonce } }, res => {',
+        '  const proof = createHmac("sha256", process.env.PERCY_SERVER_TOKEN)',
+        '    .update(nonce).digest("hex");',
+        '  process.exitCode = res.headers["x-percy-proof"] === proof ? 0 : 2;',
+        '  res.resume();',
+        '});'
+      ].join('')]);
+
+      expect(logger.stdout).toEqual(jasmine.arrayContaining([
+        jasmine.stringContaining('exited with status: 0')
+      ]));
+    });
   });
 });

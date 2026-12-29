@@ -1,4 +1,5 @@
 import os from 'os';
+import { createHmac, randomBytes } from 'crypto';
 import command from '@percy/cli-command';
 import logger from '@percy/logger';
 import start from './start.js';
@@ -8,6 +9,73 @@ import replay from './replay.js';
 import { waitForTimeout } from '@percy/client/utils';
 import { yieldTo } from '@percy/cli-command/utils';
 import { findBaselineProvider, maybeSeedBaseline } from './baseline.js';
+
+// Where SDKs are sent when no server of this run can be used. No local process can answer it:
+// `.invalid` is reserved never to resolve (RFC 6761), and the trailing dot stops a DNS search
+// domain being appended. Any port on localhost can be taken by an unprivileged process on macOS,
+// and port 0 is read as "no port" (port 80) by some HTTP clients. SDKs fail the lookup at once and
+// take their "Percy is not running" path. An unset address would not do: SDKs default to
+// localhost:5338, the port this guards.
+const UNREACHABLE_ADDRESS = 'http://percy-server-unavailable.invalid.:5338';
+
+// how long the check of a server already on the port may take in all
+const EXISTING_SERVER_DEADLINE = 5000;
+
+// the format `percy exec:start` accepts for PERCY_SERVER_TOKEN
+const SERVER_TOKEN_PATTERN = /^[\x21-\x7e]{32,}$/;
+
+// Asks the server already listening at `address` for its healthcheck. With a token, the server
+// must prove it holds that token (an HMAC of a fresh nonce) to be used. Without one, a server
+// that answers as a Percy server is used, as before this check existed, with a warning.
+// Resolves to { verified } for a server to use, or null.
+async function checkExistingServer(address, token, log) {
+  let { default: http } = await import('http');
+  let nonce = randomBytes(32).toString('hex');
+
+  // settles once: on the full response, on any error or abort, or at the deadline. The deadline
+  // covers the whole probe, since a socket timeout only measures inactivity and a listener that
+  // keeps sending could hold the command back forever
+  let res = await new Promise(resolve => {
+    let req;
+    let settle = value => {
+      clearTimeout(deadline);
+      req.destroy();
+      resolve(value);
+    };
+    let fail = () => settle(null);
+    let deadline = setTimeout(fail, EXISTING_SERVER_DEADLINE);
+
+    req = http.get(new URL('/percy/healthcheck', address), {
+      headers: { 'X-Percy-Nonce': nonce }
+    }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => (body += chunk));
+      res.on('end', () => settle({ status: res.statusCode, headers: res.headers, body }));
+      res.on('aborted', fail).on('error', fail);
+    });
+    req.on('error', fail);
+  });
+
+  let percyServer = res?.status === 200 && !!res.headers['x-percy-core-version'] &&
+    (() => { try { return JSON.parse(res.body).success === true; } catch { return false; } })();
+  if (!percyServer) return null;
+
+  if (token) {
+    let proof = createHmac('sha256', token).update(nonce).digest('hex');
+    if (res.headers['x-percy-proof'] === proof) {
+      log.info(`Using the Percy server already running at ${address}`);
+      return { verified: true };
+    }
+
+    log.warn(`The server at ${address} did not prove it holds PERCY_SERVER_TOKEN, so it is not used`);
+    return null;
+  }
+
+  log.warn(`Using the Percy server already running at ${address}. It could not be verified: ` +
+    'to verify it, set the same PERCY_SERVER_TOKEN for `percy exec:start` and this command');
+  return { verified: false };
+}
 
 export const exec = command('exec', {
   description: 'Start and stop Percy around a supplied command',
@@ -66,6 +134,12 @@ export const exec = command('exec', {
     exit(127, `Command not found "${command}"`, false);
   }
 
+  // a token from an enclosing `percy exec` or one given to `percy exec:start`, held by any server
+  // already running for this run
+  let inheritedToken = SERVER_TOKEN_PATTERN.test(env.PERCY_SERVER_TOKEN ?? '') ? env.PERCY_SERVER_TOKEN : null;
+  // a secret for this run only, which lets SDKs verify that the server they reach is ours
+  let serverToken = randomBytes(32).toString('hex');
+
   // attempt to start percy if enabled
   if (!percy) {
     log.warn('Percy is disabled');
@@ -99,6 +173,8 @@ export const exec = command('exec', {
         }
       }
 
+      // the server listens during start, so it needs the token beforehand
+      percy.serverToken = serverToken;
       yield* percy.yield.start();
     } catch (error) {
       if (error.name === 'AbortError') throw error;
@@ -108,7 +184,28 @@ export const exec = command('exec', {
   }
 
   // provide SDKs with useful env vars
-  env.PERCY_SERVER_ADDRESS = percy?.address();
+  let existing = percy && percy.readyState !== 1 &&
+    await checkExistingServer(percy.address(), inheritedToken, log);
+
+  // a fallback an earlier failed run in this process left behind is not the user's own setting
+  if (env.PERCY_CLI_API === UNREACHABLE_ADDRESS) delete env.PERCY_CLI_API;
+
+  if (percy?.readyState === 1) {
+    env.PERCY_SERVER_ADDRESS = percy.address();
+    env.PERCY_SERVER_TOKEN = serverToken;
+  } else if (existing) {
+    // another Percy server for this run already holds the port, such as one from `percy exec:start`
+    // or an enclosing `percy exec`: send SDKs to it, as before, with the token it holds, if any
+    env.PERCY_SERVER_ADDRESS = percy.address();
+    if (existing.verified) env.PERCY_SERVER_TOKEN = inheritedToken;
+    else delete env.PERCY_SERVER_TOKEN;
+  } else {
+    // no server of ours holds the port, so never send SDKs to it (some only read PERCY_CLI_API)
+    env.PERCY_SERVER_ADDRESS = UNREACHABLE_ADDRESS;
+    env.PERCY_CLI_API ||= UNREACHABLE_ADDRESS;
+    env.PERCY_SERVER_TOKEN = serverToken;
+  }
+
   env.PERCY_BUILD_ID = percy?.build?.id;
   env.PERCY_BUILD_URL = percy?.build?.url;
   env.PERCY_LOGLEVEL = log.loglevel();

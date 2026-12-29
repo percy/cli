@@ -151,6 +151,11 @@ export class Percy {
     this.monitoringCheckLastExecutedAt = null;
     this.sdkInfoDisplayed = false;
 
+    // Set by `percy exec` and `exec:start` so SDKs can verify this server. Kept out of
+    // `config`, which the local API returns to any caller.
+    this.serverToken = null;
+    this.healthcheckCounts = { challenged: 0, unchallenged: 0 };
+
     // Per-Percy gRPC client cache for the Android view-hierarchy resolver
     // (D9 in 2026-05-07-002 plan). Owns transport state — channels hold open
     // sockets, must be closed in stop(). Module-scoped state would leak
@@ -515,7 +520,21 @@ export class Percy {
       // analytics, ordered after so a slow pager hop cannot delay the logs.
       await this.sendBuildLogs();
       await this.sendCacheSummary();
+      await this.sendServerIdentitySummary();
     }
+  }
+
+  // How many healthchecks asked this server to prove its identity, sent at stop. The counts
+  // are reset so that a repeated stop does not report them twice.
+  async sendServerIdentitySummary() {
+    let { challenged, unchallenged } = this.healthcheckCounts;
+    if (!challenged && !unchallenged) return;
+    this.healthcheckCounts = { challenged: 0, unchallenged: 0 };
+
+    await this.sendCacheTelemetry('server_identity_summary', {
+      challenged_healthchecks: challenged,
+      unchallenged_healthchecks: unchallenged
+    });
   }
 
   // Single egress point for cache-tier telemetry. Used by sendCacheSummary
