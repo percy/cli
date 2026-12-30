@@ -222,7 +222,8 @@ export class ProxyHttpsAgent extends https.Agent {
       if (failed) return;
       failed = true;
       // a dual-stack proxy host fails with an AggregateError whose message is
-      // empty; restore it before the message checks below
+      // empty; restore it before the message checks below. This changes the error itself on
+      // purpose, so that retries see the same code and message
       err = flattenAggregateError(err);
       socket.destroy(err);
       logger('client:proxy').error(`Proxying request ${href(options)} failed: ${err}`);

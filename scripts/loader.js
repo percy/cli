@@ -66,7 +66,9 @@ export async function resolve(specifier, context, nextResolve) {
   // register-hooks.mjs materialised for us
   if (context.parentURL && Object.keys(mocks.files).length) {
     let filename = toPath(specifier);
-    let parent = toPath(context.parentURL);
+    let parent = toPath(context.parentURL.split('?')[0]);
+    // virtual modules import each other relative to their virtual path, not the real copy's
+    parent = Object.keys(mocks.files).find(virtual => mocks.files[virtual].real === parent) ?? parent;
 
     if (filename && parent) {
       let entry = mocks.files[path.resolve(path.dirname(parent), filename)];

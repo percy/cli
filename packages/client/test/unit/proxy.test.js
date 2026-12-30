@@ -61,13 +61,14 @@ describe('proxy', () => {
       fs.writeFileSync(file, pac);
 
       try {
-        const open = spyOn(fs.promises, 'open').and.callThrough();
+        // the inherited method is the one that leaks the handle
+        const inherited = spyOn(PacProxyAgent.prototype, 'loadPacFile').and.callThrough();
         const agent = createPacAgent(pathToFileURL(file).href);
 
         await expectAsync(agent.loadPacFile()).toBeResolvedTo(pac);
         const resolve = await agent.getResolver();
         await expectAsync(resolve('http://percy.io/', 'percy.io')).toBeResolvedTo('PROXY example.com:1234');
-        expect(open).not.toHaveBeenCalled();
+        expect(inherited).not.toHaveBeenCalled();
       } finally {
         fs.rmSync(dir, { recursive: true });
       }
