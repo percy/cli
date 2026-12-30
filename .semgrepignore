@@ -84,3 +84,7 @@ packages/config/test/helpers.js
 # the CI semgrep version — suppress at the file level with this rationale.
 test/regression/lib/pdf-render.js
 test/regression/pdf-render.test.js
+
+# Run by scripts/verify-executable.sh in CI and never shipped: a proxy on 127.0.0.1 that serves one
+# fixed sitemap. It has to speak plain HTTP, since the check sends it a plain HTTP proxy request.
+scripts/files/executable-proxy.cjs
