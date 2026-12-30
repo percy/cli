@@ -1,5 +1,7 @@
+import fs from 'fs';
 import net from 'net';
 import tls from 'tls';
+import { fileURLToPath } from 'url';
 import http from 'http';
 import https from 'https';
 import logger from './logger.js';
@@ -48,11 +50,21 @@ const STATUS_REG = /^HTTP\/1.[01] (\d*)/;
  * import complications while maintaining the same core HTTP/HTTPS proxy features.
  */
 
+// Reads local PAC files directly. The get-uri package used by PacProxyAgent leaves its file handle to
+// be closed on garbage collection, when the same descriptor can already belong to another file or
+// socket. That fails the run on Node 24, or breaks an unrelated connection.
+class PercyPacProxyAgent extends PacProxyAgent {
+  async loadPacFile() {
+    if (this.uri.protocol !== 'file:') return super.loadPacFile();
+    return fs.promises.readFile(fileURLToPath(this.uri), 'utf8');
+  }
+}
+
 // function to create PAC proxy agent
 export function createPacAgent(pacUrl, options = {}) {
   pacUrl = stripQuotesAndSpaces(pacUrl);
   try {
-    const agent = new PacProxyAgent(pacUrl, {
+    const agent = new PercyPacProxyAgent(pacUrl, {
       keepAlive: true,
       ...options
     });

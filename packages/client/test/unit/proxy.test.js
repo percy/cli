@@ -1,5 +1,9 @@
 import { ProxyHttpAgent, ProxyHttpsAgent, createPacAgent, getProxy, proxyAgentFor } from '../../src/proxy.js';
+import fs from 'fs';
+import os from 'os';
 import net from 'net';
+import path from 'path';
+import { pathToFileURL } from 'url';
 import { PacProxyAgent } from 'pac-proxy-agent';
 import logger from '@percy/logger/test/helpers';
 
@@ -48,6 +52,32 @@ describe('proxy', () => {
       const options = { keepAlive: true };
       createPacAgent(pacUrl, options);
       expect(createPacAgent).toThrow();
+    });
+
+    it('reads local PAC files without leaving a file handle to garbage collection', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'percy pac-'));
+      const file = path.join(dir, 'proxy.pac');
+      const pac = 'function FindProxyForURL() { return "PROXY example.com:1234"; }';
+      fs.writeFileSync(file, pac);
+
+      try {
+        const open = spyOn(fs.promises, 'open').and.callThrough();
+        const agent = createPacAgent(pathToFileURL(file).href);
+
+        await expectAsync(agent.loadPacFile()).toBeResolvedTo(pac);
+        const resolve = await agent.getResolver();
+        await expectAsync(resolve('http://percy.io/', 'percy.io')).toBeResolvedTo('PROXY example.com:1234');
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(dir, { recursive: true });
+      }
+    });
+
+    it('still loads remote PAC files', async () => {
+      const pac = 'function FindProxyForURL() { return "DIRECT"; }';
+      const agent = createPacAgent(`data:application/x-ns-proxy-autoconfig,${encodeURIComponent(pac)}`);
+
+      await expectAsync(agent.loadPacFile()).toBeResolvedTo(pac);
     });
   });
 
