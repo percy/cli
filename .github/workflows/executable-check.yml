@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Build & verify executable
+  build:
+    name: Build executables
     # Skip CI only for the automated release PR: opened by github-actions[bot],
     # from this same repo, on a release/* branch (the Create Release PR workflow
     # posts the required checks as passing for it). Keyed on the PR author, not the
@@ -37,8 +37,52 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 20
+          node-version: 24.24.0
       - name: Build executables (no signing, no upload)
         run: ./scripts/executable.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: executables
+          retention-days: 1
+          path: |
+            percy
+            percy-osx
+            percy.exe
+
+  # A binary can only be proven to start on the system it was built for. The name
+  # of the macOS leg is kept from when it was the only one.
+  verify:
+    name: ${{ matrix.name }}
+    # Skip only for the automated release PR (see the build job for rationale).
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+      && github.event.pull_request.user.login == 'github-actions[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.head_ref, 'release/')) }}
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Verify executable (Linux)
+            os: ubuntu-latest
+            bin: percy
+          - name: Build & verify executable
+            os: macos-latest
+            bin: percy-osx
+          - name: Verify executable (Windows)
+            os: windows-latest
+            bin: percy.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: executables
       - name: Verify executable
-        run: ./scripts/verify-executable.sh ./percy
+        shell: bash
+        run: |
+          chmod +x "$BIN"
+          ./scripts/verify-executable.sh "./$BIN"
+        env:
+          BIN: ${{ matrix.bin }}

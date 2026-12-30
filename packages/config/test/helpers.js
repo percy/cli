@@ -84,9 +84,15 @@ export async function mockfs({
   let installFakes = (og, fake) => {
     for (let k in og) {
       if (k in fake && typeof og[k] === 'function' && !FS_CLASSES.includes(k)) {
-        spyOn(og, k).and.callFake((...args) => bypass.some(p => (
-          typeof p === 'function' ? p(...args) : (p === args[0])
-        )) ? og[k].and.originalFn(...args) : fake[k](...args));
+        spyOn(og, k).and.callFake((...args) => {
+          // Node reads some modules with a file URL, while bypasses only match paths
+          let [file, ...rest] = args;
+          if (file instanceof URL) file = url.fileURLToPath(file);
+
+          return bypass.some(p => (
+            typeof p === 'function' ? p(file, ...rest) : (p === file)
+          )) ? og[k].and.originalFn(...args) : fake[k](...args);
+        });
       }
     }
   };

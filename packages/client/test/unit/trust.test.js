@@ -1,6 +1,11 @@
 import fs from 'fs';
+import os from 'os';
 import tls from 'tls';
+import path from 'path';
 import https from 'https';
+import { execFile } from 'child_process';
+import { pathToFileURL } from 'url';
+import { promisify } from 'util';
 import {
   request,
   DISTRUSTED_ROOTS,
@@ -15,96 +20,61 @@ const ssl = {
   key: fs.readFileSync('./test/certs/test.key', 'utf-8')
 };
 
-// newer versions of Node replace the default CA certificates instead of the secure context default
-const canSetDefaultCA = !!(tls.setDefaultCACertificates && tls.getCACertificates);
+// newer versions of Node no longer bundle the distrusted roots, so keep a copy to test with
+const distrusted = fs.readFileSync('./test/certs/distrusted-roots.pem', 'utf-8')
+  .match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
 
 describe('Unit / Trust', () => {
-  let distrusted = tls.rootCertificates.filter(pem => !isTrustedCertificate(pem));
-
   it('distrusts the roots of the compromised eMudhra intermediates', () => {
     expect([...DISTRUSTED_ROOTS.values()]).toEqual([
       'emSign ECC Root CA - G3',
       'AAA Certificate Services'
     ]);
 
-    // every supported Node version still bundles at least the emSign root
-    expect(distrusted.length).toBeGreaterThan(0);
+    expect(distrusted.length).toBe(DISTRUSTED_ROOTS.size);
+    expect(distrusted.some(isTrustedCertificate)).toBe(false);
     expect(isTrustedCertificate(ssl.cert)).toBe(true);
   });
 
+  it('does not trust certificates that cannot be parsed', () => {
+    expect(isTrustedCertificate(
+      '-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----'
+    )).toBe(false);
+  });
+
   describe('trustedCertificates', () => {
-    let { NODE_EXTRA_CA_CERTS } = process.env;
-    let { getCACertificates } = tls;
-
-    beforeEach(() => {
-      delete process.env.NODE_EXTRA_CA_CERTS;
-      // exercise the fallback for Node versions that cannot report their default CA certificates
-      tls.getCACertificates = undefined;
-    });
-
-    afterEach(() => {
-      if (NODE_EXTRA_CA_CERTS == null) delete process.env.NODE_EXTRA_CA_CERTS;
-      else process.env.NODE_EXTRA_CA_CERTS = NODE_EXTRA_CA_CERTS;
-      tls.getCACertificates = getCACertificates;
-    });
-
-    it('filters the CA certificates Node trusts by default when available', () => {
-      tls.getCACertificates = jasmine.createSpy('getCACertificates')
-        .and.returnValue([ssl.cert, ...distrusted]);
+    it('filters the CA certificates Node trusts by default', () => {
+      spyOn(tls, 'getCACertificates').and.returnValue([ssl.cert, ...distrusted]);
 
       expect(trustedCertificates()).toEqual([ssl.cert]);
       expect(tls.getCACertificates).toHaveBeenCalledOnceWith('default');
     });
 
-    it('returns the bundled roots without the distrusted roots', () => {
-      let trusted = trustedCertificates();
-
-      expect(trusted.length).toEqual(tls.rootCertificates.length - distrusted.length);
-      expect(trusted).not.toContain(distrusted[0]);
-    });
-
-    it('keeps the certificates from NODE_EXTRA_CA_CERTS', () => {
-      process.env.NODE_EXTRA_CA_CERTS = './test/certs/test.crt';
-      expect(trustedCertificates()).toContain(ssl.cert.trim());
-    });
-
-    it('drops distrusted roots found in NODE_EXTRA_CA_CERTS', async () => {
-      let bundle = `${await import('os').then(os => os.tmpdir())}/percy-extra-ca-${process.pid}.pem`;
-      fs.writeFileSync(bundle, `${ssl.cert}\n${distrusted.join('\n')}\n`);
-      process.env.NODE_EXTRA_CA_CERTS = bundle;
+    it('keeps NODE_EXTRA_CA_CERTS and drops the distrusted roots found in it', async () => {
+      // Node only reads this variable once at startup, so check it in a new process
+      let bundle = path.join(os.tmpdir(), `percy-extra-ca-${process.pid}.pem`);
+      fs.writeFileSync(bundle, [ssl.cert, ...distrusted, ''].join('\n'));
 
       try {
-        let trusted = trustedCertificates();
-        expect(trusted).toContain(ssl.cert.trim());
-        expect(trusted.filter(pem => !isTrustedCertificate(pem))).toEqual([]);
+        let { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+          import tls from 'tls';
+          let before = tls.getCACertificates('default');
+          await import(${JSON.stringify(pathToFileURL(path.resolve('dist/utils.js')).href)});
+          console.log(JSON.stringify({ before, after: tls.getCACertificates('default') }));
+        `], {
+          env: { ...process.env, NODE_OPTIONS: '--use-bundled-ca', NODE_EXTRA_CA_CERTS: bundle },
+          maxBuffer: 1024 * 1024 * 10
+        });
+
+        let { before, after } = JSON.parse(stdout);
+        let bodies = pems => pems.map(pem => pem.replace(/\s/g, ''));
+
+        expect(bodies(before)).toEqual(jasmine.arrayContaining(bodies([ssl.cert, ...distrusted])));
+        expect(bodies(after)).toContain(bodies([ssl.cert])[0]);
+        expect(after.every(isTrustedCertificate)).toBe(true);
       } finally {
         fs.unlinkSync(bundle);
       }
-    });
-
-    it('skips certificates in NODE_EXTRA_CA_CERTS that cannot be parsed', async () => {
-      let bundle = `${await import('os').then(os => os.tmpdir())}/percy-bad-ca-${process.pid}.pem`;
-      fs.writeFileSync(bundle, `${ssl.cert}\n-----BEGIN CERTIFICATE-----\nnot a certificate\n` +
-        '-----END CERTIFICATE-----\n');
-      process.env.NODE_EXTRA_CA_CERTS = bundle;
-
-      try {
-        let trusted = trustedCertificates();
-        expect(trusted).toContain(ssl.cert.trim());
-        expect(trusted.length).toEqual(tls.rootCertificates.length - distrusted.length + 1);
-      } finally {
-        fs.unlinkSync(bundle);
-      }
-    });
-
-    it('ignores a NODE_EXTRA_CA_CERTS file without certificates', () => {
-      process.env.NODE_EXTRA_CA_CERTS = './test/certs/test.key';
-      expect(trustedCertificates().length).toEqual(tls.rootCertificates.length - distrusted.length);
-    });
-
-    it('ignores a missing NODE_EXTRA_CA_CERTS file', () => {
-      process.env.NODE_EXTRA_CA_CERTS = './test/certs/missing.crt';
-      expect(trustedCertificates().length).toEqual(tls.rootCertificates.length - distrusted.length);
     });
   });
 
@@ -173,11 +143,9 @@ describe('Unit / Trust', () => {
     it('removes the distrusted roots when the client utils are imported', () => {
       // nothing is changed when Node verifies against the OS-managed OpenSSL store
       if (usesOpenSSLStore()) {
-        expect(tls.createSecureContext.__percyTrusted).toBeUndefined();
-      } else if (canSetDefaultCA) {
-        expect(tls.getCACertificates('default').every(isTrustedCertificate)).toBe(true);
+        expect(tls.getCACertificates('default').length).toBeGreaterThan(0);
       } else {
-        expect(tls.createSecureContext.__percyTrusted).toBe(true);
+        expect(tls.getCACertificates('default').every(isTrustedCertificate)).toBe(true);
       }
     });
 
@@ -225,59 +193,32 @@ describe('Unit / Trust', () => {
 
         expect(tls.setDefaultCACertificates).not.toHaveBeenCalled();
       });
-    });
 
-    if (!canSetDefaultCA) {
-      describe('on Node versions without setDefaultCACertificates', () => {
-        let { createSecureContext } = tls;
-        let { NODE_OPTIONS } = process.env;
-        let { execArgv } = process;
+      it('throws when Node cannot replace the default CA certificates', () => {
+        tls.setDefaultCACertificates = undefined;
 
-        beforeEach(() => {
-          tls.createSecureContext = jasmine.createSpy('createSecureContext');
-          // use the bundled roots regardless of how Node was built or the tests were run
-          process.env.NODE_OPTIONS = '--use-bundled-ca';
-          process.execArgv = [];
-        });
-
-        afterEach(() => {
-          tls.createSecureContext = createSecureContext;
-          if (NODE_OPTIONS == null) delete process.env.NODE_OPTIONS;
-          else process.env.NODE_OPTIONS = NODE_OPTIONS;
-          process.execArgv = execArgv;
-        });
-
-        it('defaults secure contexts to the trusted certificates', () => {
-          let spy = tls.createSecureContext;
-          dropDistrustedRoots();
-          dropDistrustedRoots();
-
-          tls.createSecureContext({ servername: 'percy.io' });
-          tls.createSecureContext({ ca: ssl.cert });
-
-          expect(spy).toHaveBeenCalledWith({ servername: 'percy.io', ca: trustedCertificates() });
-          expect(spy).toHaveBeenCalledWith({ ca: ssl.cert });
-          expect(spy).toHaveBeenCalledTimes(2);
-        });
-
-        it('still drops the distrusted roots when Node adds the system store', () => {
-          let spy = tls.createSecureContext;
-          process.env.NODE_OPTIONS = '--use-bundled-ca --use-system-ca';
-          dropDistrustedRoots();
-
-          expect(tls.createSecureContext).not.toBe(spy);
-        });
-
-        for (let flag of ['--use-openssl-ca', '--use_openssl_ca']) {
-          it(`does nothing when Node uses the OS trust store via ${flag}`, () => {
-            let spy = tls.createSecureContext;
-            process.env.NODE_OPTIONS = `--max-old-space-size=4096 ${flag}`;
-            dropDistrustedRoots();
-
-            expect(tls.createSecureContext).toBe(spy);
-          });
-        }
+        expect(() => dropDistrustedRoots()).toThrowError(
+          `Node ${process.version} is not supported. @percy/client requires Node 24.5.0 or later.`
+        );
       });
-    }
+
+      for (let flag of ['--use-openssl-ca', '--use_openssl_ca']) {
+        it(`does nothing when Node uses the OS trust store via ${flag}`, () => {
+          process.env.NODE_OPTIONS = `--max-old-space-size=4096 ${flag}`;
+          dropDistrustedRoots();
+
+          expect(tls.getCACertificates).not.toHaveBeenCalled();
+          expect(tls.setDefaultCACertificates).not.toHaveBeenCalled();
+        });
+      }
+
+      it('still drops the distrusted roots when Node adds the system store', () => {
+        process.env.NODE_OPTIONS = '--use-bundled-ca --use-system-ca';
+        tls.getCACertificates.and.returnValue([ssl.cert, ...distrusted]);
+        dropDistrustedRoots();
+
+        expect(tls.setDefaultCACertificates).toHaveBeenCalledOnceWith([ssl.cert]);
+      });
+    });
   });
 });

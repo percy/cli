@@ -46,7 +46,7 @@ the following variables via template substitution in your pipeline definition.
 ```yaml
 steps:
   - name: percy
-    image: node:20
+    image: node:24
     env:
       - name: TEKTON_PIPELINE_RUN          # required — triggers detection
         value: "$(context.pipelineRun.name)"
@@ -63,7 +63,7 @@ steps:
 ```yaml
 - name: percy
   container:
-    image: node:20
+    image: node:24
     env:
       - name: ARGO_WORKFLOW_NAME           # required — triggers detection
         value: "{{workflow.name}}"

@@ -53,7 +53,9 @@ const plugins = {
     presets: [
       ['@babel/env', {
         targets: {
-          node: '20',
+          // These bundles run in customers' browsers, so this is a browser-support
+          // floor and is deliberately not tied to the Node version the CLI needs.
+          node: '14',
           browsers: [
             'last 2 versions and supports async-functions'
           ]

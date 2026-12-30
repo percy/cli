@@ -16,7 +16,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=24.5.0"
   },
   "bin": {
     "percy": "./bin/run.cjs"
