@@ -52,6 +52,6 @@
     }
   },
   "dependencies": {
-    "pac-proxy-agent": "^7.0.2"
+    "pac-proxy-agent": "^7.2.0"
   }
 }
