@@ -116,24 +116,37 @@ function mockFileModule(filepath, content = '') {
   // is absent (e.g. an SDK importing these helpers without our loader).
   global.__MOCK_IMPORTS__?.__materialize__?.(path.resolve(filepath), content);
 
+  // match on the requested file only; Node adds arguments to these internals between versions
   if (!jasmine.isSpy(Module._load)) {
-    spyOn(Module, '_load').and.callThrough();
-    spyOn(Module, '_resolveFilename').and.callThrough();
+    let mocks = new Map();
+    let find = request => typeof request === 'string' && [...mocks.values()].reverse()
+      .find(({ filename: fp }) => path.resolve(request) === fp ||
+        fp.endsWith(path.join('node_modules', request)));
+
+    spyOn(Module, '_load').and.callFake((request, ...args) => {
+      let mock = find(request);
+      return mock ? mock.load() : Module._load.and.originalFn.call(Module, request, ...args);
+    });
+
+    spyOn(Module, '_resolveFilename').and.callFake((request, ...args) => (
+      find(request)?.filename ??
+        Module._resolveFilename.and.originalFn.call(Module, request, ...args)
+    ));
+
+    Module._load.mocks = mocks;
   }
 
   let mod = new Module();
-  let fp = mod.filename = path.resolve(filepath);
-  let any = { asymmetricMatch: () => true };
+  let filename = mod.filename = path.resolve(filepath);
 
-  let matchFilepath = {
-    asymmetricMatch: f => path.resolve(f) === fp ||
-      fp.endsWith(path.join('node_modules', f))
-  };
-
-  Module._resolveFilename.withArgs(matchFilepath, any).and.returnValue(fp);
-  Module._load.withArgs(matchFilepath, any, any).and.callFake(() => {
-    mod.loaded = mod.loaded || (mod._compile(content, fp), true);
-    return mod.exports;
+  // delete first so that the latest mock is always the last entry
+  Module._load.mocks.delete(filename);
+  Module._load.mocks.set(filename, {
+    filename,
+    load: () => {
+      mod.loaded = mod.loaded || (mod._compile(content, filename), true);
+      return mod.exports;
+    }
   });
 }
 
