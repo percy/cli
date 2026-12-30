@@ -67,27 +67,31 @@ echo "OK: $BIN bundles Node $node_version"
 
 mkdir "$WORK/site"
 echo '<!doctype html><title>Test</title><p>Hello</p>' > "$WORK/site/index.html"
-echo 'function FindProxyForURL(url, host) { return "DIRECT"; }' > "$WORK/proxy.pac"
-pac_url="file://$(native "$WORK/proxy.pac" | sed 's|^\([A-Za-z]:\)|/\1|')"
 
-if ! output="$(PERCY_PAC_FILE_URL="$pac_url" "$BIN" snapshot --dry-run "$(native "$WORK/site")" 2>&1)"; then
-  echo "$output"
-  echo "::error::'$BIN snapshot --dry-run' failed"
-  exit 1
-fi
-if ! echo "$output" | grep -q 'Found 1 snapshot'; then
-  echo "$output"
-  echo "::error::'$BIN snapshot --dry-run' did not find the snapshot"
-  exit 1
-fi
+# Fails unless a dry run exits normally, finds the snapshot, and has no hidden errors
+dry_run() {
+  local output status
+  output="$("$BIN" snapshot --dry-run "$1" 2>&1)"
+  status=$?
+  if [ "$status" -ne 0 ] || ! echo "$output" | grep -q 'Found 1 snapshot' ||
+    echo "$output" | grep -qE 'garbage collection|Uncaught exception'; then
+    echo "$output"
+    echo "::error::'$BIN snapshot --dry-run $1' failed with status $status"
+    exit 1
+  fi
+}
+
+dry_run "$(native "$WORK/site")"
 echo "OK: $BIN finds snapshots"
 
-# The run above sends its requests, such as the update check, through the PAC file. Failing to close
-# that file properly has crashed runs and broken unrelated connections, depending on timing.
-if ! echo "$output" | grep -q 'Successfully loaded PAC file' ||
-  echo "$output" | grep -qE 'garbage collection|Uncaught exception|Failed to establish a socket'; then
-  echo "$output"
-  echo "::error::'$BIN' had a problem using a PAC file"
-  exit 1
-fi
-echo "OK: $BIN uses PAC files"
+# This host doesn't exist. Its sitemap can only be found by loading the PAC file, running it, and
+# sending the request to the proxy it names.
+PKG_EXECPATH=PKG_INVOKE_NODEJS "$BIN" "$(native "$FILES/executable-proxy.cjs")" "$(native "$WORK/proxy.pac")" &
+proxy=$!
+trap 'kill "$proxy" 2>/dev/null; rm -rf "$WORK"' EXIT
+for _ in $(seq 1 60); do [ -s "$WORK/proxy.pac" ] && break; sleep 0.5; done
+
+PERCY_PAC_FILE_URL="file://$(native "$WORK/proxy.pac" | sed 's|^\([A-Za-z]:\)|/\1|')"
+export PERCY_PAC_FILE_URL
+dry_run http://percy-pac-check.invalid/sitemap.xml
+echo "OK: $BIN sends requests through a PAC file"
