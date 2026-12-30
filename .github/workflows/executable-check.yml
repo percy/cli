@@ -35,9 +35,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      # Lerna 9 (yarn install/build inside executable.sh) needs Node >=20.19; the
+      # binaries still embed Node 14 (pkg targets are pinned in executable.sh).
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
-          node-version: 14
+          node-version: 20
           architecture: x64
       - name: Build executables (no signing, no upload)
         run: ./scripts/executable.sh
