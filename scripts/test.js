@@ -90,8 +90,9 @@ async function main({
     // an empty report passes every threshold, so a test loader that stopped instrumenting the
     // source would go unnoticed
     let output = path.join(cwd, '.nyc_output');
-    let covered = fs.readdirSync(output).filter(f => f.endsWith('.json')).some(f => (
-      Object.keys(JSON.parse(fs.readFileSync(path.join(output, f)))).length));
+    let covered = fs.readdirSync(output, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+      .some(entry => Object.keys(JSON.parse(fs.readFileSync(`${output}/${entry.name}`))).length);
     if (!covered) throw new Error('No coverage was collected; the source files were not instrumented');
 
     await child('spawn', nycbin, ['report', '--check-coverage', ...flagify({ reporter })]);

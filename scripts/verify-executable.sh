@@ -47,7 +47,7 @@ if ! echo "$arch_info" | grep -qE 'x86[-_]64|PE32\+'; then
 fi
 echo "OK: $BIN is x86-64"
 
-# These checks run without a Percy token and create nothing outside a temp folder.
+# These checks need no Percy token and create nothing outside a temp folder.
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 FILES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/files"
@@ -82,11 +82,12 @@ if ! echo "$output" | grep -q 'Found 1 snapshot'; then
 fi
 echo "OK: $BIN finds snapshots"
 
-# A dry run makes no requests, so start and stop a build-less exec for the proxy.
-output="$(PERCY_PAC_FILE_URL="$pac_url" PERCY_TOKEN=web_invalid "$BIN" exec -- "$(command -v true)" 2>&1)"
-if ! echo "$output" | grep -q 'Successfully loaded PAC file'; then
+# The run above sends its requests, such as the update check, through the PAC file. Failing to close
+# that file properly has crashed runs and broken unrelated connections, depending on timing.
+if ! echo "$output" | grep -q 'Successfully loaded PAC file' ||
+  echo "$output" | grep -qE 'garbage collection|Uncaught exception|Failed to establish a socket'; then
   echo "$output"
-  echo "::error::'$BIN' could not load a PAC file"
+  echo "::error::'$BIN' had a problem using a PAC file"
   exit 1
 fi
-echo "OK: $BIN loads PAC files"
+echo "OK: $BIN uses PAC files"
