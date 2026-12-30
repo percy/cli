@@ -26,7 +26,7 @@ import {
 //
 // MIRROR: must match @percy/dom/src/serialize-frames.js. The pair is kept
 // duplicated (rather than imported across the package boundary) because the
-// previous cross-package import broke Node 14 CI; the parity test below
+// previous cross-package import broke CI; the parity test below
 // enforces alignment instead. Don't change one without changing the other.
 const DEFAULT_MAX_IFRAME_DEPTH = 3;
 const HARD_MAX_IFRAME_DEPTH = 10;

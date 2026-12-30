@@ -194,8 +194,8 @@ export async function request(url, options = {}, callback) {
     agent: requestOptions.agent || (proxy && proxyAgentFor(url, { proxy })) ||
       (!noProxy && proxyAgentFor(url)) || null,
     // Node >=17 defaults dns.lookup to verbatim, so `localhost` can resolve ::1
-    // before 127.0.0.1 and fail against IPv4-only dev servers. Restore Node 14
-    // ordering for Percy's own requests only -- dns.setDefaultResultOrder() is
+    // before 127.0.0.1 and fail against IPv4-only dev servers. Put IPv4
+    // first for Percy's own requests only -- dns.setDefaultResultOrder() is
     // process-global and @percy/core runs inside SDK consumers' processes.
     lookup: requestOptions.lookup || ((hostname, opts, cb) =>
       dns.lookup(hostname, { ...opts, verbatim: false }, cb)),

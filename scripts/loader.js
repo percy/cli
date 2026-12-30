@@ -153,9 +153,9 @@ export async function load(loadURL, context, nextLoad) {
   // Hand CommonJS packages straight back to Node's CJS loader, transforming
   // nothing here.
   //
-  // Node 18 reported these as `format: 'commonjs'` with a null source, so the CJS
+  // Older Node reported these as `format: 'commonjs'` with a null source, so the CJS
   // require path loaded them and @babel/register (wired in via jasmine's
-  // `requires`) did the ESM->CJS transform. Node 20 reports the same file as
+  // `requires`) did the ESM->CJS transform. Node now reports the same file as
   // `module` and hands us its source, which tempted this hook into transforming
   // it and declaring the format Babel actually emitted.
   //
@@ -168,7 +168,7 @@ export async function load(loadURL, context, nextLoad) {
   // healthcheck was never re-issued, and 8 specs failed on stale state.
   //
   // Declaring the format without a source keeps a single shared instance and
-  // leaves the transform to @babel/register, exactly as on Node 18.
+  // leaves the transform to @babel/register, exactly as on older Node.
   //
   // Scoped to files BABEL_REG matches (our own packages' src/test) and to
   // packages that positively declare themselves non-ESM. Applying it whenever

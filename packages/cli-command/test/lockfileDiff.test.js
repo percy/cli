@@ -18,9 +18,6 @@ function packageJson(fields) {
   return JSON.stringify({ name: 'fixture', version: '1.0.0', ...fields });
 }
 
-const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
-const describeSnyk = nodeMajor >= 18 ? describe : xdescribe;
-
 describe('lockfileDiff', () => {
   describe('diffLockfileDeps()', () => {
     it('throws on an unsupported lockfile type', async () => {
@@ -34,7 +31,7 @@ describe('lockfileDiff', () => {
     });
   });
 
-  describeSnyk('diffLockfileDeps() with snyk parser', () => {
+  describe('diffLockfileDeps() with snyk parser', () => {
     const diff = opts => diffLockfileDeps({ lockfileType: 'package-lock.json', ...opts });
 
     it('flags a top-level dependency whose resolved version changed', async () => {

@@ -88,14 +88,13 @@ function pdfjsInstalled() {
 async function run() {
   console.log(`Track P — PDF rasterization byte comparison${UPDATE ? ' (UPDATING GOLDENS)' : ''}\n`);
 
-  // pdfjs-dist is an optionalDependency of @percy/cli-pdf and the resolved build
-  // needs Node >=20, so yarn skips it on the Node 14 runner this job uses. There
-  // is nothing to rasterize without a renderer, so skip rather than fail -- the
+  // pdfjs-dist is an optionalDependency of @percy/cli-pdf, so yarn carries on
+  // when its install fails (CI has a separate step that requires it). There is nothing to rasterize without a renderer, so skip rather than fail -- the
   // same call the unit suites make for their pdfjs-backed specs.
   if (!pdfjsInstalled()) {
     console.log(
-      'TRACK P SKIPPED: pdfjs-dist is not installed (optional, needs Node >=20). ' +
-      `This runner is on Node ${process.versions.node}; run the track on Node >=20 to compare goldens.`
+      'TRACK P SKIPPED: pdfjs-dist is not installed (its optional install was skipped). ' +
+      'Install it to compare goldens.'
     );
     process.exit(0);
   }

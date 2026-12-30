@@ -2,13 +2,12 @@ import helpers from './helpers.js';
 import utils from '@percy/sdk-utils';
 
 // The CLI answers 501 for a PDF snapshot when pdfjs-dist is absent -- it is an
-// optionalDependency of @percy/cli-pdf whose resolved build needs Node >=20, so
-// the Node 14 runs have no renderer. The PDF specs below therefore assert the
+// optionalDependency of @percy/cli-pdf, so its install can be skipped. The PDF specs below therefore assert the
 // request this package sends, which is its responsibility and is identical
 // either way, and check the CLI's success body only when a renderer answered.
 // Gating on the environment is not an option here: these specs also run in
 // browsers (karma.config.cjs globs test/**/*.test.js), where there is no
-// process.versions to read and no way to see the server's Node version.
+// filesystem to look at and no way to see what the server has installed.
 const rendererMissing = result => /pdfjs-dist/.test(result?.message ?? '');
 
 const MINIMAL_PDF_BASE64 = 'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MCA2MF0gL0NvbnRlbnRzIDQgMCBSIC9SZXNvdXJjZXMgPDwgPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAxNiA+PgpzdHJlYW0KMTAgMTAgNDAgNDAgcmUgZgplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA1CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDIxNyAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDUgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjI4MwolJUVPRgo=';
@@ -778,7 +777,7 @@ describe('SDK Utils', () => {
     itNode('stays in lockstep with @percy/dom/src/serialize-frames.js', async () => {
       // The constants + clampIframeDepth body are intentionally duplicated
       // across @percy/sdk-utils and @percy/dom (cross-package import broke
-      // Node 14 CI in an earlier attempt). This test reads the dom source
+      // CI in an earlier attempt). This test reads the dom source
       // and asserts the literal values + clamp body match — drift fails
       // loudly instead of silently.
       const fs = await import('fs');

@@ -232,9 +232,6 @@ function cidrMatches(cidr, hostname) {
   // and also accept forms like '1e1' or '0x8'
   let bits = !extra.length && /^\d{1,3}$/.test(prefix) ? Number(prefix) : NaN;
 
-  // net.BlockList needs Node >= 14.18; without it CIDR rules are left unmatched
-  /* istanbul ignore next: CI runs a Node version that has net.BlockList */
-  if (typeof net.BlockList !== 'function') return false;
   if (!family || net.isIP(address) !== family) return false;
   if (!(bits <= (family === 4 ? 32 : 128))) return false;
 

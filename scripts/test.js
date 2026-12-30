@@ -84,6 +84,14 @@ async function main({
 
     await new Promise(r => rimraf(path.join(cwd, '{.nyc_output,coverage}'), r));
     await child('spawn', nycbin, ['--silent', '--no-clean', 'node', filename, ...flags]);
+
+    // an empty report passes every threshold, so a test loader that stopped instrumenting the
+    // source would go unnoticed
+    let output = path.join(cwd, '.nyc_output');
+    let covered = fs.readdirSync(output).filter(f => f.endsWith('.json')).some(f => (
+      Object.keys(JSON.parse(fs.readFileSync(path.join(output, f)))).length));
+    if (!covered) throw new Error('No coverage was collected; the source files were not instrumented');
+
     await child('spawn', nycbin, ['report', '--check-coverage', ...flagify({ reporter })]);
   } else if (!process.send) {
     // test runners assume they have control over the entire process, so give them each forks

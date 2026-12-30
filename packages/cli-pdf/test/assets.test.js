@@ -5,8 +5,8 @@ import { pdfjsAssets } from '../src/assets.js';
 
 const cjsRequire = createRequire(import.meta.url);
 
-// pdfjs-dist is an optionalDependency needing Node >=20; on Node 14 the install
-// is skipped, so there are no assets to point at and only the throw is testable.
+// pdfjs-dist is an optionalDependency; when its install was skipped there
+// are no assets to point at and only the throw is testable.
 function pdfjsInstalled() {
   try {
     cjsRequire.resolve('pdfjs-dist/package.json');
@@ -21,8 +21,8 @@ const describePdfjs = installed ? describe : xdescribe;
 const describeWithout = installed ? xdescribe : describe;
 
 describeWithout('@percy/cli-pdf assets without pdfjs-dist', () => {
-  it('throws a tagged error naming the Node requirement', () => {
-    expect(() => pdfjsAssets()).toThrowError(/pdfjs-dist is not available \(requires Node >=20/);
+  it('throws a tagged error saying the install was skipped', () => {
+    expect(() => pdfjsAssets()).toThrowError(/pdfjs-dist is not available \(the optional install was skipped\)/);
 
     try {
       pdfjsAssets();
@@ -37,6 +37,10 @@ describePdfjs('@percy/cli-pdf assets', () => {
 
   it('resolves the installed pdfjs-dist root', () => {
     expect(fs.existsSync(path.join(assets.root, 'package.json'))).toBe(true);
+  });
+
+  it('reuses the resolved root', () => {
+    expect(pdfjsAssets().root).toBe(assets.root);
   });
 
   it('points at the legacy build directory', () => {
