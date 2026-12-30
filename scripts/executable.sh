@@ -53,7 +53,10 @@ cp -R ./build/* packages/
 # Create executables. (No `-d`/`--debug`: it only adds per-file "included as
 # DISCLOSED code / asset content" logging — thousands of lines — without
 # changing the output binaries.)
-pkg ./packages/cli/bin/run.js
+# Targets are pinned to Node 14: pkg otherwise embeds the host Node version, and
+# the host now runs Node 20 because lerna 9 (used by `yarn install`/`yarn build`
+# above) needs Node >=20.19. Same three targets pkg picked by default on Node 14.
+pkg -t node14-linux-x64,node14-macos-x64,node14-win-x64 ./packages/cli/bin/run.js
 
 # Rename executables
 mv run-linux percy && chmod +x percy
