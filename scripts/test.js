@@ -75,14 +75,16 @@ async function main({
   let testBrowsers = browsers != null ? browsers : (!node && pkg.browser);
 
   if (coverage) {
-    // $ rimraf <cwd>/{.nyc_output,coverage} || true &&
+    // $ rm -rf <cwd>/.nyc_output <cwd>/coverage &&
     //   nyc --silent --no-clean node <root>/test.js ... &&
     //   nyc report --reporter <reporter>
     let flags = flagify({ node, browsers });
     let nycbin = path.resolve(filename, '../../node_modules/.bin/nyc');
-    let { default: rimraf } = await import('rimraf');
 
-    await new Promise(r => rimraf(path.join(cwd, '{.nyc_output,coverage}'), r));
+    for (let dir of ['.nyc_output', 'coverage']) {
+      await fs.promises.rm(path.join(cwd, dir), { recursive: true, force: true });
+    }
+
     await child('spawn', nycbin, ['--silent', '--no-clean', 'node', filename, ...flags]);
 
     // an empty report passes every threshold, so a test loader that stopped instrumenting the
