@@ -11,6 +11,10 @@ import {
   createPacAgent
 } from '../src/proxy.js';
 import { PacProxyAgent } from 'pac-proxy-agent';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { pathToFileURL } from 'url';
 import http from 'http';
 import https from 'https';
 import net from 'net';
@@ -582,6 +586,35 @@ describe('sdk-utils proxy', () => {
       }, 20);
     });
 
+    it('should classify a dual-stack AggregateError by its sub-errors', (done) => {
+      process.env.https_proxy = 'http://proxy.example.com:8080';
+      const logSpy = spyOn(logger, 'log');
+
+      // what Node >=20 emits when every address of the proxy host refuses:
+      // the aggregate's own message is empty
+      const error = new AggregateError([new Error('connect ECONNREFUSED ::1:8080')]);
+
+      const mockSocket = {};
+      mockSocket.on = jasmine.createSpy('on').and.callFake((event, handler) => {
+        if (event === 'error') setTimeout(() => handler(error), 0);
+        return mockSocket;
+      });
+      mockSocket.write = jasmine.createSpy('write');
+      mockSocket.destroy = jasmine.createSpy('destroy');
+      mockSocket.off = jasmine.createSpy('off');
+      spyOn(net, 'connect').and.returnValue(mockSocket);
+
+      agent.createConnection({ protocol: 'https:', hostname: 'example.com', port: 443 },
+        jasmine.createSpy('callback'));
+
+      setTimeout(() => {
+        const warnMessages = logSpy.calls.all()
+          .filter(call => call.args[1] === 'warn').map(call => call.args[2]);
+        expect(warnMessages).toContain('Please check that your proxy is configured correctly and reachable.');
+        done();
+      }, 20);
+    });
+
     it('should handle non-200 proxy response correctly', (done) => {
       process.env.https_proxy = 'http://proxy.example.com:8080';
 
@@ -730,6 +763,33 @@ describe('sdk-utils proxy', () => {
       const options = { keepAlive: true };
       const agent = createPacAgent(pacUrl, options);
       expect(agent).toBeInstanceOf(PacProxyAgent);
+    });
+
+    it('reads local PAC files without leaving a file handle to garbage collection', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'percy pac-'));
+      const file = path.join(dir, 'proxy.pac');
+      const pac = 'function FindProxyForURL() { return "PROXY example.com:1234"; }';
+      fs.writeFileSync(file, pac);
+
+      try {
+        // the inherited method is the one that leaks the handle
+        const inherited = spyOn(PacProxyAgent.prototype, 'loadPacFile').and.callThrough();
+        const agent = createPacAgent(pathToFileURL(file).href);
+
+        await expectAsync(agent.loadPacFile()).toBeResolvedTo(pac);
+        const resolve = await agent.getResolver();
+        await expectAsync(resolve('http://percy.io/', 'percy.io')).toBeResolvedTo('PROXY example.com:1234');
+        expect(inherited).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(dir, { recursive: true });
+      }
+    });
+
+    it('still loads remote PAC files', async () => {
+      const pac = 'function FindProxyForURL() { return "DIRECT"; }';
+      const agent = createPacAgent(`data:application/x-ns-proxy-autoconfig,${encodeURIComponent(pac)}`);
+
+      await expectAsync(agent.loadPacFile()).toBeResolvedTo(pac);
     });
 
     it('should throw an error if PAC proxy agent creation fails', () => {

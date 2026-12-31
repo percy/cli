@@ -20,8 +20,6 @@ import {
   writeIntelliStoryTrace
 } from '../src/intelliStory.js';
 
-const NODE_MAJOR = parseInt(process.versions.node.split('.')[0], 10);
-
 const itPosix = path.sep === '/' ? it : xit;
 
 function git(args, cwd) {
@@ -980,19 +978,7 @@ describe('intelliStory', () => {
       repos.push(dir);
       process.chdir(dir);
 
-      let res;
-      try {
-        res = await getAffectedPackages(['pkg/yarn.lock'], baseSha, dir, log);
-      } catch (e) {
-        res = e;
-      }
-
-      if (NODE_MAJOR >= 18) {
-        expect(res).toBeDefined();
-      } else {
-        expect(res).toBeInstanceOf(IntelliStoryBailError);
-        expect(res.message).toContain('snyk-nodejs-lockfile-parser is not available');
-      }
+      expect(await getAffectedPackages(['pkg/yarn.lock'], baseSha, dir, log)).toEqual(['left-pad']);
     });
 
     it('returns [] when only package.json (no lockfile content) changed', async () => {
@@ -1027,14 +1013,7 @@ describe('intelliStory', () => {
       repos.push(dir);
       process.chdir(dir);
 
-      let res;
-      try {
-        res = await getAffectedPackages(['yarn.lock'], baseSha, dir, log);
-      } catch (e) {
-        res = e;
-      }
-      if (NODE_MAJOR >= 18) expect(res).toBeDefined();
-      else expect(res).toBeInstanceOf(IntelliStoryBailError);
+      expect(await getAffectedPackages(['yarn.lock'], baseSha, dir, log)).toEqual([]);
     });
 
     it('bails when the current lockfile cannot be read', async () => {

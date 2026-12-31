@@ -4,7 +4,7 @@ import alias from '@rollup/plugin-alias';
 import { babel } from '@rollup/plugin-babel';
 import resolve from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
-import { LOADER_ALIAS } from './scripts/loader.js';
+import { LOADER_ALIAS } from './scripts/loader-alias.js';
 
 const cwd = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json')));
@@ -53,6 +53,8 @@ const plugins = {
     presets: [
       ['@babel/env', {
         targets: {
+          // These bundles run in customers' browsers, so this is a browser-support
+          // floor and is deliberately not tied to the Node version the CLI needs.
           node: '14',
           browsers: [
             'last 2 versions and supports async-functions'

@@ -512,7 +512,7 @@ export function lookupCacheResource(percy, snapshotResources, cache, url, width,
 // the eviction-loop hot path.
 function fireCacheEventSafe(percy, message, extra) {
   // sendCacheTelemetry already swallows pager errors. The trailing .catch is
-  // belt-and-suspenders against Node 14's unhandled-rejection-as-fatal mode
+  // belt-and-suspenders, since Node exits on an unhandled rejection,
   // if the catch arm itself ever throws (e.g. log.debug stub explodes).
   Promise.resolve()
     .then(() => percy.sendCacheTelemetry(message, extra))

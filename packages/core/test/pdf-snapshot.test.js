@@ -42,8 +42,8 @@ function buildPdf({ pageCount = 1, width = 200, height = 300 } = {}) {
 
 const b64 = (buf) => buf.toString('base64');
 
-// pdfjs-dist is an optionalDependency of @percy/cli-pdf declaring Node >=20, so
-// on Node 14 it installs without a renderer and every request that gets as far
+// pdfjs-dist is an optionalDependency of @percy/cli-pdf; when its install was
+// skipped there is no renderer and every request that gets as far
 // as rasterizing answers 501. Those specs are gated; the validation specs, which
 // answer before loadPdfModule, run everywhere.
 function pdfjsInstalled() {
@@ -383,7 +383,7 @@ describe('PDF snapshots', () => {
       await expectAsync(loadPdfModule()).toBeResolved();
     });
 
-    // Ungated twin of the spec above, so the success path is covered on Node 14.
+    // Ungated twin of the spec above, so the success path is covered without the package.
     it('returns the module once the renderer resolves', async () => {
       let mod = { pdfjsAssets: () => ({}) };
 
@@ -398,8 +398,8 @@ describe('PDF snapshots', () => {
       await loadPdfModule(load).catch(e => expect(e.status).toBe(501));
     });
 
-    it('explains the Node requirement when the renderer was skipped', async () => {
-      // What a Node 14 install looks like: the package is there, pdfjs-dist is
+    it('explains that the renderer was skipped', async () => {
+      // What a skipped optional install looks like: the package is there, pdfjs-dist is
       // not, and the failure must not read as a missing @percy/cli-pdf.
       let load = () => Promise.resolve({
         pdfjsAssets: () => {
@@ -410,7 +410,7 @@ describe('PDF snapshots', () => {
       });
 
       await expectAsync(loadPdfModule(load)).toBeRejectedWithError(
-        /PDF snapshots require the pdfjs-dist package.*needs Node >= 20/s);
+        /PDF snapshots require the pdfjs-dist package.*its install was skipped/s);
       await loadPdfModule(load).catch(e => expect(e.status).toBe(501));
     });
   });

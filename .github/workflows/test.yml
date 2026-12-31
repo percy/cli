@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 14
+          node-version: 24.24.0
       - uses: actions/cache@f4b3439a656ba812b8cb417d2d49f9c810103092 # v3.4.0
         with:
           path: |
@@ -33,11 +33,11 @@ jobs:
             packages/*/node_modules
             packages/core/.local-chromium
           key: >
-            ${{ runner.os }}/node-14/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
             ${{ hashFiles('**/yarn.lock') }}
           restore-keys: >
-            ${{ runner.os }}/node-14/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
       - run: yarn
       - run: yarn build
@@ -56,9 +56,12 @@ jobs:
       && startsWith(github.head_ref, 'release/')) }}
     needs: [build]
     strategy:
+      # windows.yml already sets this. Without it one failing package cancels the
+      # other 16, so a single red job hides the state of the whole matrix.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        node: [14]
+        node: [24.24.0]
         package:
           - '@percy/env'
           - '@percy/client'
@@ -87,7 +90,7 @@ jobs:
       CLI_TEST_FAILURES_FILE: ${{ github.workspace }}/.cli-test-failures.json
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.node }}
       - uses: actions/cache@f4b3439a656ba812b8cb417d2d49f9c810103092 # v3.4.0
@@ -108,6 +111,17 @@ jobs:
           name: dist
           path: packages
       - run: yarn
+      # These are optional dependencies, so a failed install doesn't fail `yarn` --
+      # it only turns every spec that needs them into a skip. Require them here.
+      # Resolved from the packages that load them.
+      - name: Require pdfjs-dist
+        if: ${{ contains(fromJSON('["@percy/core", "@percy/cli-pdf", "@percy/sdk-utils"]'), matrix.package) }}
+        run: |
+          node -e "require.resolve('pdfjs-dist/package.json', { paths: ['packages/cli-pdf'] })"
+      - name: Require snyk-nodejs-lockfile-parser
+        if: ${{ matrix.package == '@percy/cli-command' }}
+        run: |
+          node -e "require.resolve('snyk-nodejs-lockfile-parser/package.json', { paths: ['packages/cli-command'] })"
       - name: Install browser dependencies
         run: |
           sudo apt-get update
@@ -119,117 +133,6 @@ jobs:
         continue-on-error: true
         id: retry0
         run: yarn workspace ${{ matrix.package }} test:coverage --colors
-      # Retries re-run ONLY the specs that failed in the previous attempt, and
-      # WITHOUT coverage (a subset can't hit the 100% threshold). If retry0
-      # failed with no recorded spec failures (e.g. a real coverage drop), the
-      # runner preserves that failure instead of masking it. See PER-9011.
-      - name: Run tests Retry (1/4)
-        continue-on-error: true
-        id: retry1
-        if: steps.retry0.outcome=='failure'
-        env:
-          CLI_TEST_ONLY_FAILED: '1'
-        run: yarn workspace ${{ matrix.package }} test --colors
-      - name: Run tests Retry (2/4)
-        continue-on-error: true
-        id: retry2
-        if: steps.retry1.outcome=='failure'
-        env:
-          CLI_TEST_ONLY_FAILED: '1'
-        run: yarn workspace ${{ matrix.package }} test --colors
-      - name: Run tests Retry (3/4)
-        continue-on-error: true
-        id: retry3
-        if: steps.retry2.outcome=='failure'
-        env:
-          CLI_TEST_ONLY_FAILED: '1'
-        run: yarn workspace ${{ matrix.package }} test --colors
-      - name: Run tests Retry (4/4)
-        id: retry4
-        if: steps.retry3.outcome=='failure'
-        env:
-          CLI_TEST_ONLY_FAILED: '1'
-        run: yarn workspace ${{ matrix.package }} test --colors
-      # Keep "green via retry" honest: surface a warning whenever the first
-      # attempt failed and a retry recovered it, so flakiness stays visible.
-      - name: Flag flaky tests
-        if: steps.retry0.outcome=='failure'
-        run: echo "::warning title=Flaky tests::${{ matrix.package }} flaked on the first attempt and was recovered by a spec-level retry (tracked in PER-9011)."
-
-  # Suites whose optionalDependencies need a newer Node than the Node 14 matrix
-  # above, where those specs are xdescribe'd / bail:
-  # - @percy/cli-command: snyk-nodejs-lockfile-parser (Node >=18). See PPLT-5844.
-  # - @percy/cli-pdf, @percy/core: pdfjs-dist (Node >=20), the only legs that
-  #   actually rasterize PDFs. See PPLT-6120. core runs only its PDF specs, with
-  #   no coverage gate: the rest of its suite isn't Node 20 clean yet.
-  test-node20:
-    name: Test ${{ matrix.package }} (Node ${{ matrix.node }})
-    # Skip only for the automated release PR (see the build job for rationale).
-    if: >-
-      ${{ !(github.event_name == 'pull_request'
-      && github.event.pull_request.user.login == 'github-actions[bot]'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && startsWith(github.head_ref, 'release/')) }}
-    needs: [build]
-    strategy:
-      matrix:
-        os: [ubuntu-latest]
-        node: [20]
-        package:
-          - '@percy/cli-command'
-          - '@percy/cli-pdf'
-          - '@percy/core'
-        include:
-          - package: '@percy/core'
-            specs: 'pdf-*.test.js,unit/pdf-*.test.js'
-    runs-on: ${{ matrix.os }}
-    # Collect failed node-test spec names so retries re-run only the specs that
-    # flaked instead of the whole suite. Non-PERCY_ name so it doesn't trip
-    # cli-doctor's env-audit tests. See PER-9011.
-    env:
-      CLI_TEST_FAILURES_FILE: ${{ github.workspace }}/.cli-test-failures.json
-      CLI_TEST_SPEC_FILES: ${{ matrix.specs }}
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
-        with:
-          node-version: ${{ matrix.node }}
-      - uses: actions/cache@f4b3439a656ba812b8cb417d2d49f9c810103092 # v3.4.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            packages/core/.local-chromium
-          key: >
-            ${{ runner.os }}/node-${{ matrix.node }}/
-            ${{ hashFiles('.github/.cache-key') }}/
-            ${{ hashFiles('**/yarn.lock') }}
-          restore-keys: >
-            ${{ runner.os }}/node-${{ matrix.node }}/
-            ${{ hashFiles('.github/.cache-key') }}/
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
-        with:
-          name: dist
-          path: packages
-      - run: yarn
-      # pdfjs-dist is optional, so a failed install doesn't fail `yarn` -- it only
-      # turns every PDF spec into a skip. These are the sole rasterization legs,
-      # so require it here. Resolved from @percy/cli-pdf, like assets.js does.
-      - name: Require pdfjs-dist
-        if: ${{ matrix.package != '@percy/cli-command' }}
-        run: |
-          node -e "require.resolve('pdfjs-dist/package.json', { paths: ['packages/cli-pdf'] })"
-      - name: Install browser dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --fix-missing libgbm-dev
-        if: ${{ matrix.os == 'ubuntu-latest' }}
-      # First attempt runs the full suite WITH coverage (enforces the 100%
-      # gate) and records any failed specs.
-      - name: Run tests
-        continue-on-error: true
-        id: retry0
-        run: yarn workspace ${{ matrix.package }} ${{ matrix.specs && 'test' || 'test:coverage' }} --colors
       # Retries re-run ONLY the specs that failed in the previous attempt, and
       # WITHOUT coverage (a subset can't hit the 100% threshold). If retry0
       # failed with no recorded spec failures (e.g. a real coverage drop), the
@@ -282,9 +185,9 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 50
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 14
+          node-version: 24.24.0
       - uses: actions/cache@f4b3439a656ba812b8cb417d2d49f9c810103092 # v3.4.0
         with:
           path: |
@@ -292,11 +195,11 @@ jobs:
             packages/*/node_modules
             packages/core/.local-chromium
           key: >
-            ${{ runner.os }}/node-14/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
             ${{ hashFiles('**/yarn.lock') }}
           restore-keys: >
-            ${{ runner.os }}/node-14/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
@@ -329,10 +232,10 @@ jobs:
   # bytes are only reproducible for one platform + Chromium build (Percy pins a
   # different Chromium snapshot per platform, and glyph rasterization goes
   # through CoreText on macOS vs FreeType on Linux), so the goldens are generated
-  # on this runner and only this job asserts on them. Split from the Node 14
-  # regression job because pdfjs-dist needs Node >=20 (PPLT-6120).
+  # on this runner and only this job asserts on them. Split from the
+  # regression job so a golden mismatch is reported, and regenerated, by itself.
   regression-pdf:
-    name: Regression PDF (Node 20)
+    name: Regression PDF
     # Skip only for the automated release PR (see the build job for rationale).
     if: >-
       ${{ !(github.event_name == 'pull_request'
@@ -344,9 +247,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3.9.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 20
+          node-version: 24.24.0
       - uses: actions/cache@f4b3439a656ba812b8cb417d2d49f9c810103092 # v3.4.0
         with:
           path: |
@@ -354,11 +257,11 @@ jobs:
             packages/*/node_modules
             packages/core/.local-chromium
           key: >
-            ${{ runner.os }}/node-20/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
             ${{ hashFiles('**/yarn.lock') }}
           restore-keys: >
-            ${{ runner.os }}/node-20/
+            ${{ runner.os }}/node-24.24.0/
             ${{ hashFiles('.github/.cache-key') }}/
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:

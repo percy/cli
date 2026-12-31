@@ -75,21 +75,32 @@ async function main({
   let testBrowsers = browsers != null ? browsers : (!node && pkg.browser);
 
   if (coverage) {
-    // $ rimraf <cwd>/{.nyc_output,coverage} || true &&
+    // $ rm -rf <cwd>/.nyc_output <cwd>/coverage &&
     //   nyc --silent --no-clean node <root>/test.js ... &&
     //   nyc report --reporter <reporter>
     let flags = flagify({ node, browsers });
     let nycbin = path.resolve(filename, '../../node_modules/.bin/nyc');
-    let { default: rimraf } = await import('rimraf');
 
-    await new Promise(r => rimraf(path.join(cwd, '{.nyc_output,coverage}'), r));
+    for (let dir of ['.nyc_output', 'coverage']) {
+      await fs.promises.rm(path.join(cwd, dir), { recursive: true, force: true });
+    }
+
     await child('spawn', nycbin, ['--silent', '--no-clean', 'node', filename, ...flags]);
+
+    // an empty report passes every threshold, so a test loader that stopped instrumenting the
+    // source would go unnoticed
+    let output = path.join(cwd, '.nyc_output');
+    let covered = fs.readdirSync(output, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+      .some(entry => Object.keys(JSON.parse(fs.readFileSync(`${output}/${entry.name}`))).length);
+    if (!covered) throw new Error('No coverage was collected; the source files were not instrumented');
+
     await child('spawn', nycbin, ['report', '--check-coverage', ...flagify({ reporter })]);
   } else if (!process.send) {
     // test runners assume they have control over the entire process, so give them each forks
     let flags = flagify({ coverage, karma: karmaArgs });
-    let loader = url.pathToFileURL(path.resolve(filename, '../loader.js')).href;
-    let opts = { execArgv: ['--loader', loader, ...process.execArgv] };
+    let hooks = url.pathToFileURL(path.resolve(filename, '../register-hooks.mjs')).href;
+    let opts = { execArgv: ['--import', hooks, ...process.execArgv] };
 
     if (testNode) {
       await child('fork', filename, ['--node', ...flags], opts);

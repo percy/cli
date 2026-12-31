@@ -562,11 +562,14 @@ export async function getAffectedPackages(affectedNodes, baseRef, projectRoot, l
     /* istanbul ignore next */
     return packageAffected;
   } catch (e) {
-    /* istanbul ignore else */
+    /* istanbul ignore next: only when the optional parser is missing. A test can't
+       force that: loadSnyk() caches the module, and diffLockfileDeps is imported
+       statically, so any earlier spec that loaded the parser wins. */
     if (e.code === 'SNYK_LOCKFILE_PARSER_UNAVAILABLE') {
       throw new IntelliStoryBailError(`IntelliStory: ${e.message}; running full snapshot set`);
     }
-    /* istanbul ignore next */
+    /* istanbul ignore next: rethrow of a non-snyk parser failure; same
+       untestability as the branch above */
     throw e;
   }
 }

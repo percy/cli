@@ -60,6 +60,14 @@ export async function mockfs({
   });
 
   let bypass = [
+    // The harness scratch dir (mock manifest + materialised mock modules) must
+    // reach the real filesystem: it is the only channel the off-thread ESM
+    // hooks worker can read on Node >=18.19/20. Same rationale as the ~/.percy
+    // bypass in @percy/core's helpers — infrastructure, not fixture data.
+    p => {
+      let dir = global.__MOCK_IMPORTS__?.__dir__;
+      return !!dir && typeof p === 'string' && p.startsWith(dir);
+    },
     // bypass babel config for runtime registration
     path.resolve(url.fileURLToPath(import.meta.url), '../../../../babel.config.cjs'),
     // bypass descriptors that don't exist in the current volume
@@ -76,9 +84,15 @@ export async function mockfs({
   let installFakes = (og, fake) => {
     for (let k in og) {
       if (k in fake && typeof og[k] === 'function' && !FS_CLASSES.includes(k)) {
-        spyOn(og, k).and.callFake((...args) => bypass.some(p => (
-          typeof p === 'function' ? p(...args) : (p === args[0])
-        )) ? og[k].and.originalFn(...args) : fake[k](...args));
+        spyOn(og, k).and.callFake((...args) => {
+          // Node reads some modules with a file URL, while bypasses only match paths
+          let [file, ...rest] = args;
+          if (file instanceof URL) file = url.fileURLToPath(file);
+
+          return bypass.some(p => (
+            typeof p === 'function' ? p(file, ...rest) : (p === file)
+          )) ? og[k].and.originalFn(...args) : fake[k](...args);
+        });
       }
     }
   };
@@ -96,24 +110,43 @@ export async function mockfs({
 
 // Mock module loading to avoid node using internal C++ fs bindings
 function mockFileModule(filepath, content = '') {
+  // Node >=18.19/20 runs ESM module hooks on a dedicated worker thread, which
+  // cannot read this in-memory volume. Hand the module to the harness so it can
+  // keep a real on-disk copy for the hooks to resolve. No-op when the harness
+  // is absent (e.g. an SDK importing these helpers without our loader).
+  global.__MOCK_IMPORTS__?.__materialize__?.(path.resolve(filepath), content);
+
+  // match on the requested file only; Node adds arguments to these internals between versions
   if (!jasmine.isSpy(Module._load)) {
-    spyOn(Module, '_load').and.callThrough();
-    spyOn(Module, '_resolveFilename').and.callThrough();
+    let mocks = new Map();
+    let find = request => typeof request === 'string' && [...mocks.values()].reverse()
+      .find(({ filename: fp }) => path.resolve(request) === fp ||
+        fp.endsWith(path.join('node_modules', request)));
+
+    spyOn(Module, '_load').and.callFake((request, ...args) => {
+      let mock = find(request);
+      return mock ? mock.load() : Module._load.and.originalFn.call(Module, request, ...args);
+    });
+
+    spyOn(Module, '_resolveFilename').and.callFake((request, ...args) => (
+      find(request)?.filename ??
+        Module._resolveFilename.and.originalFn.call(Module, request, ...args)
+    ));
+
+    Module._load.mocks = mocks;
   }
 
   let mod = new Module();
-  let fp = mod.filename = path.resolve(filepath);
-  let any = { asymmetricMatch: () => true };
+  let filename = mod.filename = path.resolve(filepath);
 
-  let matchFilepath = {
-    asymmetricMatch: f => path.resolve(f) === fp ||
-      fp.endsWith(path.join('node_modules', f))
-  };
-
-  Module._resolveFilename.withArgs(matchFilepath, any).and.returnValue(fp);
-  Module._load.withArgs(matchFilepath, any, any).and.callFake(() => {
-    mod.loaded = mod.loaded || (mod._compile(content, fp), true);
-    return mod.exports;
+  // delete first so that the latest mock is always the last entry
+  Module._load.mocks.delete(filename);
+  Module._load.mocks.set(filename, {
+    filename,
+    load: () => {
+      mod.loaded = mod.loaded || (mod._compile(content, filename), true);
+      return mod.exports;
+    }
   });
 }
 

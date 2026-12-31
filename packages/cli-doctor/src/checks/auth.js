@@ -1,7 +1,6 @@
 import { httpProber } from '../utils/http.js';
 
 // Strip raw token value from error messages to prevent credential leakage.
-// Uses split/join instead of replaceAll for Node.js 14 compatibility.
 function sanitizeError(msg) {
   /* istanbul ignore next */
   if (!msg) return msg;
@@ -9,7 +8,7 @@ function sanitizeError(msg) {
   /* istanbul ignore next */
   const token = process.env.PERCY_TOKEN?.trim();
   /* istanbul ignore next */
-  if (token) sanitized = sanitized.split(token).join('***');
+  if (token) sanitized = sanitized.replaceAll(token, '***');
   return sanitized;
 }
 

@@ -1,5 +1,7 @@
+import fs from 'fs';
 import net from 'net';
 import tls from 'tls';
+import { fileURLToPath } from 'url';
 import http from 'http';
 import https from 'https';
 import logger from './logger.js';
@@ -48,11 +50,21 @@ const STATUS_REG = /^HTTP\/1.[01] (\d*)/;
  * import complications while maintaining the same core HTTP/HTTPS proxy features.
  */
 
+// Reads local PAC files directly. The get-uri package used by PacProxyAgent leaves its file handle to
+// be closed on garbage collection, when the same descriptor can already belong to another file or
+// socket. That fails the run on Node 24, or breaks an unrelated connection.
+class PercyPacProxyAgent extends PacProxyAgent {
+  async loadPacFile() {
+    if (this.uri.protocol !== 'file:') return super.loadPacFile();
+    return fs.promises.readFile(fileURLToPath(this.uri), 'utf8');
+  }
+}
+
 // function to create PAC proxy agent
 export function createPacAgent(pacUrl, options = {}) {
   pacUrl = stripQuotesAndSpaces(pacUrl);
   try {
-    const agent = new PacProxyAgent(pacUrl, {
+    const agent = new PercyPacProxyAgent(pacUrl, {
       keepAlive: true,
       ...options
     });
@@ -256,8 +268,11 @@ export class ProxyHttpsAgent extends https.Agent {
       socket.destroy(err);
       logger('sdk-utils:proxy').error(`Proxying request ${href(options)} failed: ${err}`);
 
-      // We don't get statusCode here, relying on checking error message only
-      if (!!err.message && (err.message?.includes('ECONNREFUSED') || err.message?.includes('EHOSTUNREACH'))) {
+      // We don't get statusCode here, relying on checking error message only.
+      // Node >=20 fails a dual-stack connect with an AggregateError whose own
+      // message is empty, so the per-address errors are checked too.
+      let message = [err.message, ...(err.errors ?? []).map(e => e.message)].join(' ');
+      if (message.includes('ECONNREFUSED') || message.includes('EHOSTUNREACH')) {
         logger('sdk-utils:proxy').warn('If needed, please verify that your proxy credentials are correct.');
         logger('sdk-utils:proxy').warn('Please check that your proxy is configured correctly and reachable.');
       }

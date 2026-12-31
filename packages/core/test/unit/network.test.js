@@ -1,3 +1,5 @@
+import dns from 'dns';
+import http from 'http';
 import { setupTest, logger } from '../helpers/index.js';
 import { Network, AbortCodes, pickCookieSession, shouldAttachAuth, raceWithTimeout, resolveDirectFetchMime, flattenLookupAddresses, originURL, MetadataBlockedError } from '../../src/network.js';
 import { AbortError } from '../../src/utils.js';
@@ -34,6 +36,31 @@ describe('Unit / Network', () => {
       process.env.PERCY_NETWORK_IDLE_WAIT_TIMEOUT = 'not-a-number';
       let n2 = new Network({}, { userAgent: 'test' });
       expect(n2.networkIdleWaitTimeout).toBe(30000);
+    });
+  });
+
+  describe('directFetch()', () => {
+    it('asks for IPv4 addresses first and records the address it connects to', async () => {
+      let server = http.createServer((req, res) => res.end('test'));
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+      try {
+        let lookup = spyOn(dns, 'lookup').and.callThrough();
+        let session = { send: async () => ({ cookies: [] }) };
+        let network = new Network({ session }, { userAgent: 'test' });
+        let url = `http://localhost:${server.address().port}/`;
+
+        let { body, status, remoteAddresses } = await network.directFetch({ url, headers: {} }, session);
+
+        expect(status).toBe(200);
+        expect(body.toString()).toBe('test');
+        expect(remoteAddresses).toContain('127.0.0.1');
+        expect(lookup).toHaveBeenCalledOnceWith(
+          'localhost', jasmine.objectContaining({ verbatim: false }), jasmine.any(Function));
+      } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
     });
   });
 
