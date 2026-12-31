@@ -1,4 +1,5 @@
 import fs from 'fs';
+import dns from 'dns';
 import net from 'net';
 import http from 'http';
 import https from 'https';
@@ -733,5 +734,36 @@ describe('Unit / flattenAggregateError', () => {
   it('leaves an existing message alone when there is no code anywhere', () => {
     let error = agg([sub(null, 'nope')], { message: 'already set' });
     expect(flattenAggregateError(error).message).toEqual('already set');
+  });
+});
+
+describe('Unit / Request DNS lookup', () => {
+  let server, address;
+
+  beforeEach(async () => {
+    server = http.createServer((req, res) => res.end('test'));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    address = `http://localhost:${server.address().port}`;
+  });
+
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('asks for IPv4 addresses first', async () => {
+    let lookup = spyOn(dns, 'lookup').and.callThrough();
+
+    await expectAsync(request(address, { noProxy: true })).toBeResolvedTo('test');
+    expect(lookup).toHaveBeenCalledOnceWith(
+      'localhost', jasmine.objectContaining({ verbatim: false }), jasmine.any(Function));
+  });
+
+  it('uses a provided lookup instead', async () => {
+    let lookup = jasmine.createSpy('lookup').and.callFake((hostname, opts, cb) => (
+      dns.lookup(hostname, { ...opts, family: 4 }, cb)));
+
+    await expectAsync(request(address, { lookup, noProxy: true })).toBeResolvedTo('test');
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 });
