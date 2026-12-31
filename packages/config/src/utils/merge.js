@@ -1,6 +1,25 @@
+import logger from '@percy/logger';
+
 const { isArray } = Array;
 const { isInteger } = Number;
 const { entries } = Object;
+
+// Path segments which can reach a shared prototype
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isUnsafePath(path) {
+  return path.some(key => UNSAFE_SEGMENTS.has(key));
+}
+
+// Object.hasOwn is not available on Node 14
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+// Returns the value of an own property, never an inherited one
+function getOwn(object, key) {
+  return object != null && hasOwn(object, key) ? object[key] : undefined;
+}
 
 // Creates an empty object or array
 function create(array) {
@@ -46,10 +65,16 @@ export function get(object, path, find) {
 // Sets a value to the object at the path creating any necessary nested
 // objects or arrays along the way
 export function set(object, path, value) {
-  return parsePropertyPath(path)
+  let parts = parsePropertyPath(path);
+  if (isUnsafePath(parts)) return object;
+
+  return parts
     .reduce((target, key, index, path) => {
       if (index < path.length - 1) {
-        target[key] ??= create(isArrayKey(path[index + 1]));
+        if (getOwn(target, key) == null) {
+          target[key] = create(isArrayKey(path[index + 1]));
+        }
+
         return target[key];
       } else {
         target[key] = value;
@@ -64,7 +89,7 @@ export function del(object, ...paths) {
     return parsePropertyPath(path)
       .reduce((target, key, index, path) => {
         if (index < path.length - 1) {
-          return target?.[key];
+          return getOwn(target, key);
         } else {
           delete target?.[key];
           return object;
@@ -78,7 +103,7 @@ export function map(object, from, to, transform = v => v) {
   return set(object, to, transform(
     parsePropertyPath(from)
       .reduce((target, key, index, path) => {
-        let value = target?.[key];
+        let value = getOwn(target, key);
 
         if (index === path.length - 1) {
           delete target?.[key];
@@ -134,7 +159,9 @@ export function filterEmpty(subject) {
 // property's path, previous value, and next value; it should return an array containing any
 // replacement path and value; when a replacement value not defined, values will be merged.
 export function merge(sources, map) {
-  return sources.reduce((target, source, i) => {
+  let ignored = 0;
+
+  let result = sources.reduce((target, source, i) => {
     let isSourceArray = isArray(source);
 
     walk(source, (path, value) => {
@@ -144,6 +171,13 @@ export function merge(sources, map) {
 
       // maybe map the property path and/or value
       let [mapped, next] = map?.(path, prev, value) || [];
+
+      // skip the whole subtree when the resulting path is unsafe; checked after
+      // mapping since mapping can turn other spellings into unsafe keys
+      if (isUnsafePath(mapped?.some((m, i) => m !== path[i]) ? mapped : path)) {
+        ignored++;
+        return false;
+      }
 
       // update the context and path if changed
       if (mapped?.some((m, i) => m !== path[i])) {
@@ -172,6 +206,13 @@ export function merge(sources, map) {
 
     return target;
   }, undefined);
+
+  // the keys and values are caller-controlled, so only the count is logged
+  if (ignored) {
+    logger('config').warn(`Ignored ${ignored} unsafe config key${ignored === 1 ? '' : 's'}`);
+  }
+
+  return result;
 }
 
 export default merge;
